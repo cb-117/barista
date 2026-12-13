@@ -557,6 +557,7 @@ final class AppRuntime: ObservableObject {
     }
     func fetchCodexAccountLimits(force: Bool = false, action: CodexAccount.Action = .refresh) {
         guard !isFetchingCodexLimits, codexAccountLimits || action != .refresh else { return }
+        guard force || defaults.bool(forKey: "automaticProfileRefresh") else { return }
         if !force, let lastCodexAttempt, Date().timeIntervalSince(lastCodexAttempt) < 295 { return }
         isFetchingCodexLimits = true
         lastCodexAttempt = Date()

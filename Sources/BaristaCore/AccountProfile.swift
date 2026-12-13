@@ -44,6 +44,10 @@ public enum AccountProfile: String, Sendable, CaseIterable {
 
     public var reportsIdentity: Bool { self == .claude || self == .codex || self == .chatGPT }
 
+    public func shouldInspect(hovered: Bool, selected: Bool, privateMode: Bool) -> Bool {
+        reportsIdentity && !privateMode && (hovered || selected)
+    }
+
     public static func nickname(_ text: String) -> String {
         let clean = text.components(separatedBy: .whitespacesAndNewlines.union(.controlCharacters))
             .filter { !$0.isEmpty }.joined(separator: " ")

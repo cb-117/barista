@@ -548,6 +548,7 @@ struct FooterText: View {
 private struct AccountCard: View {
     @ObservedObject var runtime: AppRuntime
     let plan: UsageAgent
+    @AppStorage("automaticProfileRefresh") private var automaticProfileRefresh = false
     @State private var signingIn = false
     @State private var status: String?
 
@@ -589,6 +590,10 @@ private struct AccountCard: View {
                     }
                     Button("Refresh") { runtime.fetchCodexAccountLimits(force: true) }.disabled(!enabled)
                     if runtime.isFetchingCodexLimits { ProgressView().controlSize(.small) }
+                }
+                if enabled {
+                    Toggle("Refresh account limits in the background", isOn: $automaticProfileRefresh)
+                        .help("Checks about every five minutes. Your provider may ask to unlock stored credentials.")
                 }
                 if let message = runtime.accountMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
                 Text("Local Codex activity is tracked separately. Disconnecting a profile keeps your original Codex login intact.")

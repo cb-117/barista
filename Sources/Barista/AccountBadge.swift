@@ -33,49 +33,77 @@ struct AccountBadge: View {
     @State private var reveal = false
     @State private var draft = ""
     @State private var generation = 0
+    @State private var selected = false
     @Environment(\.controlActiveState) private var activity
 
     private struct Request: Equatable {
         let profile: AccountProfile
         let generation: Int
         let allowed: Bool
+        let inspect: Bool
     }
 
     var body: some View {
         let allowed = !runtime.privacyMode && activity != .inactive
         if !runtime.privacyMode {
-            let request = Request(profile: profile, generation: generation, allowed: allowed)
+            let inspect = profile.shouldInspect(hovered: hovering, selected: selected, privateMode: !allowed)
+            let request = Request(profile: profile, generation: generation, allowed: allowed, inspect: inspect)
             Group {
                 if let status, allowed {
                     badge(status, key: profile.nicknameKey(for: status))
                 } else {
-                    Label(profile.title, systemImage: "person.crop.circle").foregroundStyle(.secondary)
+                    Button { selected = true } label: {
+                        Label(profile.title, systemImage: "person.crop.circle")
+                            .foregroundStyle(.secondary).padding(.horizontal, 7).padding(.vertical, 4)
+                            .background(.primary.opacity(0.045), in: Capsule())
+                    }.buttonStyle(.plain).disabled(!allowed)
+                        .accessibilityHint("Check this account and edit its nickname")
                 }
             }
             .font(.caption)
+            .onHover { over in hovering = over && allowed }
             .task(id: request) {
-                status = nil
-                reveal = false
-                hovering = false
-                editing = false
-                guard request.allowed else { return }
+                guard request.allowed else { clear(); return }
+                guard status == nil else { return }
                 if runtime.isPreview || !profile.reportsIdentity {
                     status = .unavailable
                     return
                 }
+                guard request.inspect else { return }
+                // Do not launch a provider when the page appears or the pointer passes over a label.
+                if !selected {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled else { return }
+                }
+                defer { if !Task.isCancelled { selected = false } }
                 if profile == .chatGPT && !runtime.hasSeparateProfile {
                     status = .signedOut
+                    editing = selected
                     return
                 }
                 let task = Task.detached(priority: .utility) { request.profile.inspect() }
                 let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-                if !Task.isCancelled { status = result }
+                guard !Task.isCancelled else { return }
+                status = result
+                if selected {
+                    draft = UserDefaults.standard.string(forKey: profile.nicknameKey(for: result)) ?? ""
+                    editing = true
+                }
             }
             .onChange(of: runtime.isFetchingCodexLimits) { fetching in
-                if !fetching && profile == .chatGPT { generation += 1 }
+                if !fetching && profile == .chatGPT { clear() }
             }
-            .onDisappear { status = nil; draft = ""; editing = false; reveal = false }
+            .onDisappear { clear() }
         }
+    }
+
+    private func clear() {
+        status = nil
+        draft = ""
+        editing = false
+        hovering = false
+        selected = false
+        reveal = false
     }
 
     private func badge(_ status: ProfileStatus, key: String) -> some View {
@@ -94,7 +122,6 @@ struct AccountBadge: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(profile.title), account details and nickname")
-        .onHover { hovering = $0 }
         .popover(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 12) {
                 Label(profile.title, systemImage: "person.crop.circle").font(.headline)
@@ -110,7 +137,7 @@ struct AccountBadge: View {
                     }
                     Spacer()
                     if profile.reportsIdentity {
-                        Button { generation += 1 } label: {
+                        Button { clear(); selected = true; generation += 1 } label: {
                             Label("Refresh account", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                         }
                     }

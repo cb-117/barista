@@ -14,6 +14,11 @@ func workspaceChecks() throws {
         let model = ModelIdentity(identifier)
         precondition(model.title == label && model.vendor == vendor)
     }
+    precondition(!AccountProfile.codex.shouldInspect(hovered: false, selected: false, privateMode: false))
+    precondition(!AccountProfile.codex.shouldInspect(hovered: true, selected: true, privateMode: true))
+    precondition(AccountProfile.claude.shouldInspect(hovered: false, selected: true, privateMode: false))
+    precondition(AccountProfile.chatGPT.shouldInspect(hovered: true, selected: false, privateMode: false))
+    precondition(!AccountProfile.chatGPTApp.shouldInspect(hovered: true, selected: true, privateMode: false))
     let sample = "reader@example.invalid"
     precondition(ProfileStatus.claude(["loggedIn": true, "email": sample]) == .signedIn(sample))
     precondition(ProfileStatus.claude(["loggedIn": false, "email": sample]) == .signedOut)
