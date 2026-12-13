@@ -54,7 +54,10 @@ struct InsightsView: View {
             }
             ForEach(plans, id: \.agent) { plan in
                 VStack(alignment: .leading, spacing: 8) {
-                    Label(plan.name, systemImage: AgentStyle.symbol(plan.agent)).font(.headline)
+                    HStack(spacing: 7) {
+                        VendorLogo(vendor: VendorLogo.vendor(plan.agent), fallback: AgentStyle.symbol(plan.agent), size: 16)
+                        Text(plan.name).font(.headline)
+                    }
                     ForEach(plan.windows, id: \.id) { window in LimitCard(window: window, color: AgentStyle.color(plan.agent)) }
                 }
             }
@@ -75,7 +78,8 @@ struct InsightsView: View {
                 ForEach(period.agents.filter { $0.totals.sessions > 0 || $0.totals.totalTokens > 0 }
                     .sorted { share($0, period) > share($1, period) }, id: \.agent) { agent in
                     HStack(alignment: .firstTextBaseline) {
-                        Circle().fill(AgentStyle.color(agent.agent)).frame(width: 8, height: 8)
+                        VendorLogo(vendor: VendorLogo.vendor(agent.agent), fallback: AgentStyle.symbol(agent.agent), size: 14)
+                            .foregroundStyle(AgentStyle.color(agent.agent))
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {
                                 Text(agent.agent.displayName).font(.callout.weight(.medium))
@@ -204,7 +208,8 @@ struct InsightsView: View {
                     Text("\(index + 1)").foregroundStyle(.secondary).frame(width: 24, alignment: .leading)
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
-                            Image(systemName: AgentStyle.symbol(item.agent)).foregroundStyle(AgentStyle.color(item.agent)).font(.caption)
+                            VendorLogo(vendor: VendorLogo.vendor(item.agent), fallback: AgentStyle.symbol(item.agent), size: 13)
+                                .foregroundStyle(AgentStyle.color(item.agent))
                             Text(item.totals.model)
                         }
                         Capsule().fill(AgentStyle.color(item.agent)).frame(width: max(4, 160 * share), height: 3)

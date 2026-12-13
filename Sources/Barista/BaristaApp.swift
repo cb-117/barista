@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.item = item
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked)
-        item.button?.sendAction(on: [.leftMouseDown, .leftMouseUp, .rightMouseUp])
+        item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         let controller = NSHostingController(rootView: CoffeePopover(runtime: runtime))
         controller.sizingOptions = [.preferredContentSize]
         popover.contentViewController = controller
@@ -188,40 +188,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer, forMode: .common)
         cupTimer = timer
     }
-    /// Pending press-and-hold: fires after `holdDelay` unless the button comes back up first.
-    private var holdTimer: Timer?
-    private var holdFired = false
-    private static let holdDelay: TimeInterval = 0.35
+    /// Watches a press on the cup: released within `holdDelay` is a click, still down after it is a hold.
+    /// Polls the mouse button instead of waiting for mouse-up, which the menu bar doesn't always deliver.
+    private var pressTimer: Timer?
+    private static let holdDelay: TimeInterval = 0.4
 
-    /// Click: one-click mode toggles keeping awake, otherwise opens the panel. Press and hold, or
-    /// Option-click: the other one. Right-click or Control-click: quick timers.
+    /// Click: the panel (or, in one-click mode, keep awake on and off). Press and hold, or Option-click:
+    /// the other one. Right-click or Control-click: quick timers.
     @objc private func statusItemClicked() {
-        guard let event = NSApp.currentEvent else { return }
-        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
-            if event.type != .leftMouseDown { showQuickMenu() }
-            return
-        }
-        switch event.type {
-        case .leftMouseDown:
-            holdFired = false
-            holdTimer?.invalidate()
-            let timer = Timer(timeInterval: Self.holdDelay, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.holdFired = true
+        // VoiceOver and other accessibility clicks arrive without a mouse event: treat them as a click.
+        guard let event = NSApp.currentEvent, [.leftMouseDown, .rightMouseDown].contains(event.type) else { return runPrimary() }
+        if event.type == .rightMouseDown || event.modifierFlags.contains(.control) { showQuickMenu(); return }
+        if event.modifierFlags.contains(.option) { runAlternate(); return }
+        pressTimer?.invalidate()
+        let began = Date()
+        let timer = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let down = NSEvent.pressedMouseButtons & 1 == 1
+                if !down {
+                    self.pressTimer?.invalidate()
+                    self.runPrimary()
+                } else if Date().timeIntervalSince(began) >= Self.holdDelay {
+                    self.pressTimer?.invalidate()
                     self.runAlternate()
                 }
             }
-            RunLoop.main.add(timer, forMode: .common)
-            holdTimer = timer
-        case .leftMouseUp:
-            holdTimer?.invalidate()
-            holdTimer = nil
-            if holdFired { return }
-            if event.modifierFlags.contains(.option) { runAlternate() } else { runPrimary() }
-        default:
-            break
         }
+        RunLoop.main.add(timer, forMode: .common)
+        pressTimer = timer
     }
     private func runPrimary() {
         if runtime.clickToToggle {

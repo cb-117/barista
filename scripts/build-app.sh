@@ -39,6 +39,12 @@ for plist in "$staging/Contents/Info.plist" "$launcher/Contents/Info.plist"; do
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $version" "$plist"
 done
 cp docs/AGENTS.md "$staging/Contents/Resources/AgentGuide.md"
+# Vendor logos for a local build only (git-ignored; their owners' permission is needed to ship them).
+# Without them the app shows generic symbols.
+if [[ -d LocalAssets/Logos ]]; then
+    mkdir -p "$staging/Contents/Resources/Logos"
+    cp LocalAssets/Logos/*.png "$staging/Contents/Resources/Logos/" 2>/dev/null || true
+fi
 # Ad-hoc by default. Set BARISTA_SIGN_IDENTITY (e.g. "Developer ID Application: …") to sign for
 # distribution; that adds a secure timestamp, which notarization requires.
 identity="${BARISTA_SIGN_IDENTITY:--}"

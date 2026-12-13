@@ -32,7 +32,7 @@ struct GeneralPage: View {
         } header: { Text("Menu bar") } footer: {
             FooterText(runtime.clickToToggle
                  ? "Press and hold the cup (or Option-click) for the panel. Right-click for quick timers. With the global shortcut on, the same keys with B open the panel and with D open the full app."
-                 : "Option-click the cup to turn keeping awake on or off. Right-click it for quick timers.")
+                 : "Click the cup for the panel. Press and hold it (or Option-click) to turn keeping awake on or off. Right-click for quick timers. With the global shortcut on, the same keys with B open the panel and with D open the full app.")
         }
         Section("Appearance") {
             Picker("Appearance", selection: $runtime.appearance) {
@@ -128,11 +128,20 @@ private struct AgentCard: View {
         let status = runtime.status(of: agent)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Group {
+                    if VendorLogo.image(VendorLogo.vendor(agent), dark: false) != nil {
+                        VendorLogo(vendor: VendorLogo.vendor(agent), fallback: symbol, size: 20)
+                            .frame(width: 32, height: 32)
+                            .background(.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(.primary.opacity(0.1)))
+                    } else {
+                        Image(systemName: symbol)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).font(.headline)
                     StatusPill(status: status)
