@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private lazy var settings = SettingsWindowController(runtime: runtime)
     private lazy var usageWindow = UsageWindowController(runtime: runtime)
+    private lazy var dashboard = DashboardWindowController(runtime: runtime)
     private var observation: AnyCancellable?
     private var wakeObserver: NSObjectProtocol?
 
@@ -51,6 +52,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         runtime.onShowUsage = { [weak self] tab in
             self?.popover.performClose(nil)
             self?.usageWindow.show(tab: tab)
+        }
+        runtime.onShowDashboard = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.dashboard.show()
         }
         runtime.onShowSettings = { [weak self] in
             self?.popover.performClose(nil)
@@ -85,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               event.eventID == AEEventID(kAEOpenApplication) else { return false }
         return event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
     }
-    /// barista://start?minutes=N (0 or absent = until stopped), barista://stop, barista://panel, barista://usage, barista://settings.
+    /// barista://start?minutes=N (0 or absent = until stopped), barista://stop, barista://panel, barista://usage, barista://settings, barista://dashboard.
     /// Widgets and notifications use these; the app does the work, so every power assertion stays here.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "barista" {
@@ -99,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "usage": runtime.onShowUsage?(.overview)
             case "panel": showPanel()
             case "settings": settings.show()
+            case "dashboard": dashboard.show()
             default: break
             }
         }
@@ -249,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
         menu.addItem(action("Open Panel", symbol: "cup.and.saucer") { [weak self] in self?.showPanel() })
+        menu.addItem(action("Dashboard…", key: "d", symbol: "square.grid.2x2") { [weak self] in self?.dashboard.show() })
         menu.addItem(action("Usage & Limits…", key: "u", symbol: "chart.bar") { [weak self] in self?.usageWindow.show(tab: .overview) })
         menu.addItem(action("Projects & History…", key: "h", symbol: "clock.arrow.circlepath") { [weak self] in self?.usageWindow.show(tab: .projects) })
         menu.addItem(action("Settings…", key: ",", symbol: "gearshape") { [weak self] in self?.settings.show() })

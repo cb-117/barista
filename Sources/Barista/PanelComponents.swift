@@ -54,7 +54,7 @@ struct AgentSuggestionBanner: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "sparkles").foregroundStyle(CoffeeTheme.accent)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Keep your Mac awake while \(names) works?").font(.system(size: 11, weight: .medium))
+                Text("Keep your Mac awake while \(names) \(runtime.agentsToSuggest.count == 1 ? "works" : "work")?").font(.system(size: 11, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Connect") { runtime.connectSuggestedAgents() }
                     .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(CoffeeTheme.accent)

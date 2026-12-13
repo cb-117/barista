@@ -43,6 +43,7 @@ final class AppRuntime: ObservableObject {
     /// Fires each time the panel is about to open. The popover's view is reused, so SwiftUI's onAppear runs only once.
     let panelWillShow = PassthroughSubject<Void, Never>()
     var onShowSettings: (() -> Void)?
+    var onShowDashboard: (() -> Void)?
     var onShowUsage: ((UsageTab?) -> Void)?
     /// "Claude 24% · ChatGPT 6%": each plan's most-used current window, for the panel.
     var limitsSummary: String? {

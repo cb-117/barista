@@ -277,6 +277,8 @@ struct CoffeePopover: View {
             }
             .help("Usage & Limits: your plan limits and each agent’s tokens. Costs are API-price estimates, not your subscription bill.")
             Spacer()
+            Button { runtime.onShowDashboard?() } label: { Image(systemName: "square.grid.2x2") }
+                .help("Dashboard").accessibilityLabel("Dashboard")
             Button { runtime.onShowSettings?() } label: { Image(systemName: "gearshape") }
                 .help("Settings").accessibilityLabel("Settings")
                 .keyboardShortcut(",", modifiers: .command)
