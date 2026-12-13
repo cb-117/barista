@@ -66,7 +66,8 @@ if [[ -n "$app_group" ]]; then
     command -v xcodegen >/dev/null || { print -u2 "Widgets need xcodegen (brew install xcodegen)"; exit 1; }
     xcodegen generate --quiet --spec Widgets/project.yml
     xcodebuild -quiet -project Widgets/BaristaWidgets.xcodeproj -scheme BaristaWidgets -configuration Release \
-        -derivedDataPath .build/widgets ARCHS="${architectures[*]}" ONLY_ACTIVE_ARCH=NO BARISTA_APP_GROUP="$app_group" build
+        -derivedDataPath .build/widgets ARCHS="${architectures[*]}" ONLY_ACTIVE_ARCH=NO \
+        MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$version" BARISTA_APP_GROUP="$app_group" build
     mkdir -p "$staging/Contents/PlugIns"
     cp -R .build/widgets/Build/Products/Release/BaristaWidgets.appex "$staging/Contents/PlugIns/"
     /usr/libexec/PlistBuddy -c "Add :BaristaAppGroup string $app_group" "$staging/Contents/Info.plist"

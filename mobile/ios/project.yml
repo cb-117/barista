@@ -13,8 +13,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
     GENERATE_INFOPLIST_FILE: "NO"
     CODE_SIGNING_ALLOWED: "NO"
     BARISTA_PHONE_APP_GROUP: ""
@@ -37,6 +37,8 @@ targets:
     info:
       path: Generated/Phone-Info.plist
       properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDisplayName: Barista
         UILaunchScreen: {}
         NSSupportsLiveActivities: true
@@ -64,6 +66,8 @@ targets:
     info:
       path: Generated/Widgets-Info.plist
       properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDisplayName: Barista
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
@@ -88,6 +92,8 @@ targets:
     info:
       path: Generated/Watch-Info.plist
       properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         BaristaAppGroup: $(BARISTA_PHONE_APP_GROUP)
         CFBundleDisplayName: Barista
         WKApplication: true
@@ -109,6 +115,8 @@ targets:
     info:
       path: Generated/Complication-Info.plist
       properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDisplayName: Barista
         BaristaAppGroup: $(BARISTA_PHONE_APP_GROUP)
         NSExtension:
