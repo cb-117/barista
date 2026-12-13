@@ -9,6 +9,19 @@ new version and date, and start a fresh **Unreleased** section above it.
 
 ## [Unreleased]
 
+### Added
+- **Widgets.** Small, medium, and large Barista widgets for the desktop and Notification Center (macOS 14 and later): whether your Mac is awake, a live countdown, what's keeping it awake, and your Claude and ChatGPT limits. Buttons start a 1-hour timer or stop yours. The widget only reads a small status file; the app does the work.
+- **Dashboard.** One window with your timer, every task keeping your Mac awake, your plan limits, today's and this week's active time, tokens, and estimated cost, and the last seven days. Open it from the panel, the right-click menu, or `barista://dashboard`.
+- **Notification buttons.** "Session ended" has **Keep Awake 1 More Hour**, limit alerts have **Open Usage & Limits**, and the weekly summary has **Open History**. Notifications group by kind.
+- **Links.** `barista://start?minutes=N`, `barista://stop`, `barista://panel`, `barista://usage`, `barista://settings`, and `barista://dashboard`, for Shortcuts and scripts.
+
+### Changed
+- **New Settings.** A sidebar like System Settings, with pages for General, Agents, Schedule, Notifications, Battery, Updates, and About.
+- **Smoother agent connections.** Settings → Agents shows a card per agent with its status, one button, and its plan-limits switch, plus **Connect all**. An installed Barista repairs its hooks on its own after you move or update it.
+- **Clearer right-click menu.** Section headers, symbols, and items that say what they do. Each task shows what it is, and number keys pick a timer.
+- **Clearer panel button.** The main button names the duration, such as **Keep awake for 1 hour**.
+- **Refreshed icon** on Mac, Windows, and Linux.
+
 ## [0.1.2] - 2026-11-25
 
 - **Automatic Mac and Windows updates.** With update checks enabled, Barista 0.1.2 installs future stable releases once they are 24 hours old. It verifies the download and relaunches with active sessions intact. Windows keeps per-user, all-users, and portable installs in place. All-users upgrades may ask for administrator approval. Install 0.1.2 using your existing update flow to receive future automatic updates.

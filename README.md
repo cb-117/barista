@@ -30,7 +30,7 @@ Keep your Mac awake for a timer, until an app quits, or while a command or agent
 - **One-click Claude Code, ChatGPT Codex, and Cursor support:** Settings → Agents → **Connect**. Your Mac stays awake while the agent works and can sleep once it finishes. No MCP setup needed. (Codex asks you to trust the hooks once with `/hooks`.)
 - **Cowork and the ChatGPT app:** these apps have no hooks, so Barista keeps your computer awake while they’re busy (judged by their CPU use, including Cowork’s VM) and lets it sleep once they’ve been quiet for 5 minutes. Switch each off in Settings → Agents.
 - **Usage & Limits:** one window (panel, right-click menu, or Settings) with your Claude plan’s session and weekly limits, your ChatGPT plan’s limits and credits, and token usage per agent. Session and weekly limits show their **pace**: a mark where even use would be by now, and whether it’s on course to last until it resets or when it runs out. **Limit alerts** tell you when a limit is running out early, at 80% and 95%, when it’s used up, and when it resets. Barista reads both plans’ limits from your own accounts every few minutes, using Claude Code’s and Codex’s saved logins read-only (each can be turned off in Settings → Agents); Claude’s also come from a small status line Barista adds to Claude Code (it keeps your own if you have one). Cursor doesn’t share its limits with other apps.
-- **Usage tracking:** sessions and tokens per agent and model for today, this week, and this month, with an estimated API-price cost, in Settings → Usage, the panel footer, `barista usage`, and the `barista_usage` MCP tool. Read from Claude Code’s and Codex’s own logs on your Mac; Cursor reports turns and active time through its hooks. Nothing is uploaded. Costs are estimates at API list prices, not what your subscription charges. Details: [docs/USAGE.md](docs/USAGE.md).
+- **Usage tracking:** sessions and tokens per agent and model for today, this week, and this month, with an estimated API-price cost, in Usage & Limits, the Dashboard, the panel footer, `barista usage`, and the `barista_usage` MCP tool. Read from Claude Code’s and Codex’s own logs on your Mac; Cursor reports turns and active time through its hooks. Nothing is uploaded. Costs are estimates at API list prices, not what your subscription charges. Details: [docs/USAGE.md](docs/USAGE.md).
 - **Projects and the usage report:** active time, sessions, tokens, models, and estimated cost per project (grouped by Git repository, so worktrees count with their main checkout), in Usage & Limits and `barista usage --period week`. **Projects** and **History** (tabs in Usage & Limits on a Mac, a window from the panel on Windows) show time per project, time per day, and every project's agents and models, updating live. Select a day to see just that day, right-click a number to copy it, show a project's folder, and export a CSV, web page, PDF, or (Mac) image. A 7-day chart in the menu-bar popover or panel opens History, and a Monday notification sums up last week. `barista report` (and Linux) opens the same report in your browser. Nothing is uploaded.
 - Tasks that keep the Mac awake (agents, commands, watched apps) appear in the panel with live progress and individual stop buttons, and in the right-click menu. The menu bar shows your own timer’s time left, or how many tasks are running. Settings shows the last sessions.
 - **Task-owned sessions:** commands renew their own short leases and release them on exit. Agents heartbeat during work and release when done. A missing heartbeat or watched process exit ends the session automatically.
@@ -39,6 +39,8 @@ Keep your Mac awake for a timer, until an app quits, or while a command or agent
 - Battery protection: stops awake sessions at 20% while on battery by default, with a configurable cutoff. Your actual work continues; awake sessions do not restart automatically.
 - Launch at login, configurable global shortcut, Option-click quick toggle, optional completion notifications, and saved preferences.
 - A bundled CLI and stdio MCP server. No third-party runtime, API key, cloud account, simulated input, or network listener.
+- **Widgets and Dashboard (Mac):** desktop and Notification Center widgets show awake state, a live countdown, tasks, and limits, with a button to start or stop. The Dashboard window puts your timer, tasks, limits, and today's and this week's usage in one place.
+- **Links for Shortcuts and scripts (Mac):** `barista://start?minutes=60`, `barista://stop`, `barista://panel`, `barista://usage`, `barista://settings`, `barista://dashboard`.
 - Automatic updates on Mac and Windows. With update checks enabled, Barista installs the latest stable release once it is 24 hours old, verifies the download, and relaunches with your active sessions. Turn automatic updates off or check now in Settings → Updates.
 
 ## Install
@@ -86,6 +88,12 @@ zsh scripts/build-app.sh
 open build/Barista.app
 ```
 
+To include the widgets, sign with your own identity and give the app and widget a shared App Group (needs `brew install xcodegen`):
+
+```sh
+BARISTA_SIGN_IDENTITY="Apple Development: Your Name (XXXXXXXXXX)" BARISTA_APP_GROUP="TEAMID.com.connorbescos.barista" zsh scripts/build-app.sh
+```
+
 For a universal Intel + Apple Silicon bundle:
 
 ```sh
@@ -105,7 +113,7 @@ barista setup                   # connects Claude Code and Codex, whichever are 
 barista hooks install           # Claude Code only; also: status | uninstall
 ```
 
-This adds Barista hooks to `~/.claude/settings.json` and leaves your other settings and hooks in place. A backup is saved next to the file as `settings.json.barista-backup`. Each conversation gets its own session: a prompt starts it, tool calls renew it, and it ends when Claude finishes its turn or exits. If Claude finishes while commands it started in the background are still running (shown as “Waiting” in Claude Code and T3), the session stays on until they exit. If you stop it in Barista, it stays stopped until your next prompt. If you move the app or a hook goes missing, Settings shows **Repair**.
+This adds Barista hooks to `~/.claude/settings.json` and leaves your other settings and hooks in place. A backup is saved next to the file as `settings.json.barista-backup`. Each conversation gets its own session: a prompt starts it, tool calls renew it, and it ends when Claude finishes its turn or exits. If Claude finishes while commands it started in the background are still running (shown as “Waiting” in Claude Code and T3), the session stays on until they exit. If you stop it in Barista, it stays stopped until your next prompt. If you move the app, an installed copy repairs the hooks on its own; if a hook goes missing, Settings → Agents shows **Repair**.
 
 ## ChatGPT Codex
 
