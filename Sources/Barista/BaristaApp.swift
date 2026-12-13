@@ -57,7 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.settings.show()
         }
         observation = runtime.session.objectWillChange.sink { [weak self] _ in
-            Task { @MainActor in self?.updateStatus() }
+            Task { @MainActor in
+                self?.updateStatus()
+                self?.runtime.publishWidgetSnapshot()
+            }
         }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -81,6 +84,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let event = NSAppleEventManager.shared().currentAppleEvent,
               event.eventID == AEEventID(kAEOpenApplication) else { return false }
         return event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
+    }
+    /// barista://start?minutes=N (0 or absent = until stopped), barista://stop, barista://panel, barista://usage.
+    /// Widgets and notifications use these; the app does the work, so every power assertion stays here.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "barista" {
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            switch url.host {
+            case "start":
+                let minutes = query.first { $0.name == "minutes" }?.value.flatMap(Int.init) ?? 0
+                guard (0...(7 * 24 * 60)).contains(minutes) else { continue }
+                runtime.session.start(duration: minutes == 0 ? nil : TimeInterval(minutes * 60))
+            case "stop": runtime.session.stopManual()
+            case "usage": runtime.onShowUsage?(.overview)
+            case "panel": showPanel()
+            default: break
+            }
+        }
     }
     func applicationWillTerminate(_ notification: Notification) { runtime.shutdown() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

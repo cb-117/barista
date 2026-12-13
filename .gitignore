@@ -6,3 +6,5 @@ rust/target/
 .wrangler/
 node_modules/
 .env
+Widgets/BaristaWidgets.xcodeproj/
+Widgets/Generated/

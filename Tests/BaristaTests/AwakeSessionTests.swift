@@ -321,6 +321,7 @@ struct SessionChecks {
         activePingChecks()
         scheduledSessionChecks()
         scheduleChecks()
+        try widgetSnapshotChecks()
         if CommandLine.arguments.contains("--power") {
             try checkNativePowerAssertions()
         }

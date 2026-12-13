@@ -46,7 +46,28 @@ sign_flags=(--force --sign "$identity" --options runtime)
 [[ "$identity" == "-" ]] || sign_flags+=(--timestamp)
 codesign "${sign_flags[@]}" "$staging/Contents/Helpers/barista"
 codesign "${sign_flags[@]}" "$launcher"
-codesign "${sign_flags[@]}" "$staging"
+
+# Widgets need an App Group shared by the app and the extension, and a real signing identity.
+# Set BARISTA_APP_GROUP (e.g. "TEAMID.com.connorbescos.barista") to build them; otherwise they're skipped.
+app_group="${BARISTA_APP_GROUP:-}"
+if [[ -n "$app_group" ]]; then
+    [[ "$identity" != "-" ]] || { print -u2 "Widgets need BARISTA_SIGN_IDENTITY (ad-hoc signing can't use an App Group)"; exit 1; }
+    command -v xcodegen >/dev/null || { print -u2 "Widgets need xcodegen (brew install xcodegen)"; exit 1; }
+    xcodegen generate --quiet --spec Widgets/project.yml
+    xcodebuild -quiet -project Widgets/BaristaWidgets.xcodeproj -scheme BaristaWidgets -configuration Release \
+        -derivedDataPath .build/widgets ARCHS="${architectures[*]}" ONLY_ACTIVE_ARCH=NO BARISTA_APP_GROUP="$app_group" build
+    mkdir -p "$staging/Contents/PlugIns"
+    cp -R .build/widgets/Build/Products/Release/BaristaWidgets.appex "$staging/Contents/PlugIns/"
+    /usr/libexec/PlistBuddy -c "Add :BaristaAppGroup string $app_group" "$staging/Contents/Info.plist"
+    for name in Barista BaristaWidgets; do
+        sed "s/\$(BARISTA_APP_GROUP)/$app_group/" "Support/$name.entitlements" > "build/.$name-$$.entitlements"
+    done
+    codesign "${sign_flags[@]}" --entitlements "build/.BaristaWidgets-$$.entitlements" "$staging/Contents/PlugIns/BaristaWidgets.appex"
+    codesign "${sign_flags[@]}" --entitlements "build/.Barista-$$.entitlements" "$staging"
+    rm -f build/.Barista-$$.entitlements build/.BaristaWidgets-$$.entitlements
+else
+    codesign "${sign_flags[@]}" "$staging"
+fi
 
 # Swap complete bundles; never overwrite a running executable in place.
 if [[ -e "$PWD/build/Barista.app" ]]; then
