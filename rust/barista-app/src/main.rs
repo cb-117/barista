@@ -6,10 +6,6 @@
 // and have no tray, so the menu goes unused there.
 mod automations;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-mod browser;
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-mod desktop;
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod menu;
 mod platform;
 mod prefs;
@@ -108,7 +104,7 @@ impl App {
 
     pub fn refresh_agents(&mut self) {
         let cli = cli_path().to_string_lossy().into_owned();
-        self.agents = HookAgent::SUPPORTED
+        self.agents = HookAgent::ALL
             .into_iter()
             .map(|agent| {
                 let status = if !hooks::installed_commands(agent, None).is_empty() {
@@ -149,8 +145,8 @@ impl App {
                 match agent {
                     HookAgent::Claude => "Claude Code connected. New prompts keep your computer awake until Claude finishes, and its status line shows your plan limits.".into(),
                     HookAgent::Codex => "Codex connected. One more step: Codex runs new hooks only after you trust them. In Codex, type /hooks and trust Barista’s hooks.".into(),
-                    HookAgent::Copilot | HookAgent::Grok => format!("{} connected. Start a fresh session.", agent.display_name()),
                     HookAgent::Cursor => "Cursor connected. Prompts in Cursor’s agent keep your computer awake until it finishes, and its turns appear in Usage.".into(),
+                    HookAgent::Copilot | HookAgent::Grok => format!("{} connected. Your computer stays awake during CLI tasks.", agent.display_name()),
                 }
             }
             Ok(()) => format!("{} disconnected.", agent.display_name()),
@@ -353,7 +349,9 @@ impl App {
         if !self.prefs.agent_access {
             return ControlReply::failure("Local agent access is disabled in Barista Settings.");
         }
-        self.session.handle(request)
+        let reply = self.session.handle(request);
+        self.tick_schedule();
+        reply
     }
 
     pub fn shutdown(&mut self) {
@@ -375,16 +373,11 @@ pub fn refresh_usage(app: &Shared, max_age: Duration) {
     };
     let app = app.clone();
     std::thread::spawn(move || {
-        use barista_core::usage::{build, collect, desktop_index, refresh_prices, Period};
+        use barista_core::usage::{refresh_prices, report, Period};
         if download_prices {
             refresh_prices();
         }
-        let snapshot = collect();
-        let mut value = build(&snapshot, &[Period::Today, Period::Week, Period::Month, Period::All]);
-        let index = desktop_index(&snapshot, &value, false);
-        if !lock(&app).prefs.claude_account_limits {
-            value["limits"][0] = serde_json::json!({"agent":"claude","name":"Claude plan","windows":[],"available":false});
-        }
+        let value = report(&[Period::Today, Period::Week, Period::Month, Period::All]);
         let today = chrono::Local::now().date_naive();
         let week = barista_core::usage::daily_active_seconds(&value, 7, today).map(|days| {
             serde_json::Value::Array(
@@ -408,7 +401,6 @@ pub fn refresh_usage(app: &Shared, max_age: Duration) {
         state.usage_week = week;
         send_weekly_summary_if_due(&mut state, &value, chrono::Local::now().naive_local());
         send_limit_alerts_if_due(&mut state, &value, now());
-        value["desktopIndex"] = index;
         state.usage = Some(value);
         state.usage_updated = Some(std::time::Instant::now());
         state.usage_loading = false;
@@ -419,7 +411,7 @@ pub fn refresh_usage(app: &Shared, max_age: Duration) {
 /// notifications are on (docs/USAGE.md, "Weekly summary").
 fn send_weekly_summary_if_due(state: &mut App, report: &serde_json::Value, now: chrono::NaiveDateTime) {
     use chrono::{Datelike, Timelike, Weekday};
-    if state.ephemeral || quiet(&state.prefs) || !state.prefs.notifications_enabled || !state.prefs.weekly_summary {
+    if state.ephemeral || !state.prefs.notifications_enabled || !state.prefs.weekly_summary {
         return;
     }
     let due = match now.weekday() {
@@ -439,12 +431,7 @@ fn send_weekly_summary_if_due(state: &mut App, report: &serde_json::Value, now: 
     }
     state.prefs.weekly_summary_sent = Some(week);
     state.save();
-    let body = if state.prefs.privacy_mode {
-        "Your weekly summary is ready.".into()
-    } else {
-        summary.text()
-    };
-    platform::notify_with_action("Your week in Barista", &body, "Open history", "usage-report:history");
+    platform::notify_with_action("Your week in Barista", &summary.text(), "Open history", "usage-report:history");
 }
 
 /// Shows one limit alert. On Windows its button opens the panel's usage view. On Linux the limits
@@ -461,7 +448,7 @@ fn show_limit_alert(alert: &barista_core::limit_alerts::Alert) {
 /// Notifies as a plan's limit windows fill, once per level and window, if Limit alerts and
 /// notifications are on (docs/USAGE.md, "Limit alerts").
 fn send_limit_alerts_if_due(state: &mut App, report: &serde_json::Value, now: f64) {
-    if state.ephemeral || quiet(&state.prefs) || !state.prefs.notifications_enabled || !state.prefs.limit_alerts {
+    if state.ephemeral || !state.prefs.notifications_enabled || !state.prefs.limit_alerts {
         return;
     }
     let (alerts, remembered) = barista_core::limit_alerts::evaluate(&report["limits"], &state.prefs.limit_alert_state, now);
@@ -474,13 +461,18 @@ fn send_limit_alerts_if_due(state: &mut App, report: &serde_json::Value, now: f6
     }
 }
 
-/// Open the local browser dashboard without persisting a report.
+/// Writes the visual usage report (`barista report`) and opens it in the browser, off the main thread.
 /// Only a failure shows up, as a notice.
 pub fn open_usage_report(app: &Shared, period: barista_core::usage::Period) {
-    if browser::open(app, period) {
-        return;
-    }
-    lock(app).notice = Some("Could not open the local dashboard.".into());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let notice = match barista_core::usage::write_report(period, None, true) {
+            Ok((_, true)) => return,
+            Ok((path, false)) => format!("Couldn’t open a browser. The report is at {}", path.display()),
+            Err(error) => format!("Couldn’t write the usage report: {error}"),
+        };
+        lock(&app).notice = Some(notice);
+    });
 }
 
 /// An account Barista can ask for its plan's limits, read-only, with the login its agent saved.
@@ -503,10 +495,10 @@ impl LimitsAccount {
     }
 
     /// Asks once and saves the limits; false when nothing new was saved.
-    fn refresh(self, follow: bool) -> bool {
+    fn refresh(self) -> bool {
         match self {
             Self::Claude => barista_core::claude_account::refresh().is_ok(),
-            Self::ChatGpt => barista_core::codex_account::refresh_profile(follow).is_ok(),
+            Self::ChatGpt => barista_core::codex_account::refresh().is_ok(),
         }
     }
 
@@ -536,12 +528,11 @@ pub fn fetch_account(app: &Shared, account: LimitsAccount, now: bool) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let follow = lock(&app).prefs.follow_codex;
-        let refreshed = account.refresh(follow);
+        let refreshed = account.refresh();
         let still_enabled = {
             let mut state = lock(&app);
             state.account_fetching.remove(&account);
-            account.enabled(&state.prefs) && (account != LimitsAccount::ChatGpt || follow == state.prefs.follow_codex)
+            account.enabled(&state.prefs)
         };
         if !still_enabled {
             // Turned off while asking: what was just saved is forgotten too.
@@ -887,33 +878,16 @@ fn main() {
 }
 
 /// Read by the completion callback, which runs while the app state is locked.
-static PRIVACY: AtomicBool = AtomicBool::new(false);
-static FOCUS: AtomicBool = AtomicBool::new(false);
-static QUIET_NIGHTS: AtomicBool = AtomicBool::new(false);
-fn night() -> bool {
-    use chrono::Timelike;
-    !(7..22).contains(&chrono::Local::now().hour())
-}
-fn quiet(prefs: &Prefs) -> bool {
-    prefs.focus_mode || (prefs.quiet_nights && night())
-}
-
 static NOTIFICATIONS: AtomicBool = AtomicBool::new(false);
 static BATTERY_THRESHOLD: AtomicI32 = AtomicI32::new(20);
 
 fn sync_notification_settings(prefs: &Prefs) {
-    PRIVACY.store(prefs.privacy_mode, Ordering::Relaxed);
-    FOCUS.store(prefs.focus_mode, Ordering::Relaxed);
-    QUIET_NIGHTS.store(prefs.quiet_nights, Ordering::Relaxed);
     NOTIFICATIONS.store(prefs.notifications_enabled, Ordering::Relaxed);
     BATTERY_THRESHOLD.store(prefs.battery_threshold, Ordering::Relaxed);
 }
 
 fn completion_notification(completion: &SessionCompletion) {
-    if NOTIFICATIONS.load(Ordering::Relaxed)
-        && (completion.reason == EndReason::BatteryLow
-            || !(FOCUS.load(Ordering::Relaxed) || QUIET_NIGHTS.load(Ordering::Relaxed) && night()))
-    {
+    if NOTIFICATIONS.load(Ordering::Relaxed) {
         show_completion(completion, BATTERY_THRESHOLD.load(Ordering::Relaxed));
     }
 }
@@ -933,15 +907,7 @@ fn show_completion(completion: &SessionCompletion, threshold: i32) {
     } else {
         platform::notify(
             "Coffee break complete",
-            &format!(
-                "{} · {}.",
-                if PRIVACY.load(Ordering::Relaxed) {
-                    "Session"
-                } else {
-                    &completion.title
-                },
-                completion.reason.label()
-            ),
+            &format!("{} · {}.", completion.title, completion.reason.label()),
         );
     }
 }

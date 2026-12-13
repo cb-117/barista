@@ -81,6 +81,9 @@
   .banner .close { color: var(--muted); }
 
   .chips { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .chips.days { grid-template-columns: repeat(7, minmax(0,1fr)); gap: 4px; }
+  .chips.days .chip { height: 30px; }
+  input[type=time] { font: inherit; color: inherit; background: var(--card); border: 1px solid currentColor; border-radius: 5px; }
   .chip { height: 38px; border-radius: 8px; background: var(--card); font-weight: 600; border: 1px solid transparent; }
   .chip:hover { background: var(--card-hover); }
   .chip[aria-pressed="true"] { border-color: var(--accent-text); color: var(--accent-text); background: var(--accent-soft); }
@@ -98,7 +101,7 @@
 
   .primary { height: 44px; border-radius: var(--radius); background: var(--accent); color: #fff; font-weight: 600; font-size: 15px; display: flex; align-items: center; justify-content: center; gap: 8px; }
   .primary:hover { background: var(--accent-hover); }
-  .primary:disabled { opacity: 0.5; cursor: default; }
+  .primary:disabled, .link:disabled { opacity: 0.5; cursor: default; }
   .primary svg { width: 18px; height: 18px; }
 
   .timer { background: var(--card); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
@@ -171,7 +174,7 @@
     .switch[aria-checked="true"]::after { background: HighlightText; }
     .chip, .primary, .small-button, .segmented button, .text-button, .icon-button, .back, .x, .link, .banner .action { border: 1px solid ButtonText; color: ButtonText; background: ButtonFace; forced-color-adjust: none; }
     .chip[aria-pressed="true"], .segmented button[aria-pressed="true"] { background: Highlight; color: HighlightText; border-color: Highlight; }
-    .chip:disabled, .primary:disabled { color: GrayText; border-color: GrayText; opacity: 1; }
+    .chip:disabled, .primary:disabled, .link:disabled { color: GrayText; border-color: GrayText; opacity: 1; }
     .bar { border: 1px solid CanvasText; }
     .bar > div, .bar.accent > div, .bar.warn > div, .bar.danger > div { background: Highlight; forced-color-adjust: none; }
     .paced .mark { background: CanvasText; forced-color-adjust: none; }
@@ -180,16 +183,6 @@
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
-  }
-  .live-tasks { max-height: 160px; overflow-y: auto; scrollbar-gutter: stable; }
-  .live-tasks:focus-visible { outline: 2px solid var(--accent); }
-  @media (prefers-reduced-motion: no-preference) {
-    .switch, .primary, .small-button { transition: background-color 150ms, transform 120ms; }
-    button:active:not(:disabled) { transform: scale(.98); }
-    .live-tasks { scroll-behavior: smooth; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation: none !important; transition: none !important; }
   }
 </style>
 </head>
@@ -329,6 +322,10 @@ function header() {
     el("span", { class: "pill" }, el("span", { class: `dot ${state.awake ? "on" : ""}` }), state.awake ? "Awake" : "Resting"));
 }
 
+function canAddTime(remaining, seconds) {
+  return remaining > 0 && seconds > 0 && remaining + seconds <= 86400;
+}
+
 function timerCard(manual) {
   if (manual.indefinite) {
     return el("div", { class: "timer" },
@@ -337,12 +334,15 @@ function timerCard(manual) {
   }
   const remaining = Math.max(0, (manual.endsAt - Date.now()) / 1000);
   const elapsed = manual.total ? 1 - remaining / manual.total : 0;
+  const addButton = (seconds, label, description) => button("link", [
+    el("span", { html: ICONS.plus, style: "display:inline-block;width:14px;height:14px;vertical-align:-2px;margin-right:4px" }), label
+  ], `add:${seconds}`, { "aria-label": description, "data-add": seconds, disabled: !canAddTime(remaining, seconds) });
   return el("div", { class: "timer" },
     el("div", { class: "countdown", id: "countdown", text: clock(remaining), "aria-live": "off" }),
     Object.assign(bar(elapsed), { id: "countdown-bar" }),
     el("div", { class: "meta" },
       el("span", { text: `Until ${timeOfDay(manual.endsAt)}` }),
-      button("link", [el("span", { html: ICONS.plus, style: "display:inline-block;width:14px;height:14px;vertical-align:-2px;margin-right:4px" }), "15 min"], "add:900", { "aria-label": "Add 15 minutes" })));
+      addButton(900, "15 min", "Add 15 minutes"), addButton(3600, "1 hr", "Add 1 hour")));
 }
 
 function chips() {
@@ -419,14 +419,12 @@ function renderMain(root) {
     manual ? timerCard(manual) : null,
     ...(manual ? [] : chips()),
     flashText ? el("div", { class: "note selectable", role: "status", text: flashText }) : null,
-    state.prefs.compact ? null : display,
+    display,
     primary,
-    tasks.length ? el("div", { class: "section-title", text: tasks.length + (tasks.length === 1 ? " active task" : " active tasks") }) : null,
-    state.prefs.compact ? null : tasks.length ? el("div", { class:"live-tasks", role:"region", tabindex:0, "aria-label":"Active tasks" }, ...tasks.map(taskCard)) : null,
-    el("div", {class:"row"},
-      button("text-button", "Dashboard", "usage-report"),
-      button("text-button", state.prefs.compact ? "Expand" : "Compact", "toggle:compact")),
-
+    tasks.length ? el("div", { class: "section-title", text: manual ? "Also keeping your PC awake" : "Keeping your PC awake" }) : null,
+    ...tasks.map(taskCard),
+    state.schedule?.pausedUntil ? button("text-button", "Resume scheduled hours", "schedule:resume") : null,
+    weekSparkline(),
     footer);
 }
 
@@ -516,7 +514,7 @@ function renderUsage(root) {
   if (!report) {
     body.push(el("div", { class: "empty", text: state.usageLoading ? "Reading agent logs…" : "No usage yet." }));
   } else if (!state.usageHasActivity) {
-    body.push(el("div", { class: "empty", text: "No usage recorded on this PC yet. Connect an agent in Settings, and its sessions, tokens, and plan limits show up here." }));
+    body.push(el("div", { class: "empty", text: "No Claude Code, Codex, or Cursor activity on this PC yet. Connect an agent in Settings, and its sessions, tokens, and plan limits show up here." }));
   } else {
     const limits = (report.limits || []).filter((limit) => limit.available);
     if (limits.length) {
@@ -547,6 +545,34 @@ function settingRow(label, hint, control) {
   return el("div", { class: "row" }, el("span", { class: "label" }, el("span", { text: label }), hint ? el("span", { class: "hint", text: hint }) : null), control);
 }
 
+function scheduleRows(s) {
+  if (!s) return [];
+  const rows = [settingRow("Keep awake on a schedule", "Local time. End times at or before the start run overnight.",
+    toggle(s.enabled, "schedule:enabled", "Keep awake on a schedule"))];
+  if (s.enabled) {
+    if (s.pausedUntil) rows.push(settingRow("Paused", null, button("small-button", "Resume now", "schedule:resume")));
+    s.rules.forEach((r, i) => {
+      const base = "schedule:" + i + ":";
+      const time = (field, label) => el("label", null, label + " ", el("input", {
+        type: "time", "aria-label": label + " for rule " + (i+1),
+        value: [Math.floor(r[field]/60), r[field]%60].map(n => String(n).padStart(2,"0")).join(":"),
+        onchange: e => { if (e.target.value) send(base + field + ":" + e.target.valueAsNumber/60000); }
+      }));
+      rows.push(el("div", {class:"row"},
+        el("select", {"aria-label":"Preset for rule " + (i+1), onchange: e => send(base+"preset:"+e.target.value)},
+          el("option", {value:"", selected:true, disabled:true}, "Preset"),
+          state.presets.map((name,n) => el("option", {value:String(n)}, name))),
+        s.rules.length > 1 ? button("small-button", "Remove", base+"remove") : null),
+        el("div", {class:"chips days"}, ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"].map((day,d) =>
+          button("chip",day[0],base+"day:"+(d+1),{"aria-label":day+" for rule "+(i+1),title:day,"aria-pressed":String(r.days.includes(d+1))}))),
+        el("div", {class:"row"}, time("start","From"), time("end","To")));
+    });
+    rows.push(button("small-button","Add hours","schedule:add"),
+      settingRow("Keep display on", "During scheduled hours",toggle(s.keepDisplayAwake,"schedule:display","Keep display on during scheduled hours")));
+  }
+  return [el("div",{class:"group-title",text:"Schedule"}), el("div",{class:"group"},rows)];
+}
+
 function renderSettings(root) {
   const p = state.prefs;
   const head = el("header", null, iconButton("back", "Back", () => go("main"), "back"), el("span", { class: "title", text: "Settings" }));
@@ -566,32 +592,15 @@ function renderSettings(root) {
     el("div", { class: "group-title", text: "General" }),
     el("div", { class: "group" },
       settingRow("Launch at login", null, toggle(p.launchAtLogin, "toggle:login", "Launch at login")),
-      settingRow("Privacy mode", "Hide task and project details", toggle(p.privacy, "toggle:privacy", "Privacy mode")),
-      settingRow("Focus", "Mute routine notifications", toggle(p.focus, "toggle:focus", "Focus")),
-      settingRow("Quiet hours", "22:00 to 07:00", toggle(p.quiet, "toggle:quiet", "Quiet hours")),
-      settingRow("Scheduled awake time", "Monday through Friday", toggle(p.schedule, "toggle:schedule", "Weekday schedule")),
-      p.schedule ? el("div", {class:"row"}, ...[8,9,10].map(h => button("small-button", String(h).padStart(2,"0") + ":00 to " + (h+9) + ":00", "hours:" + h))) : null,
       settingRow("Notify me when sessions end", null, toggle(p.notifications, "toggle:notifications", "Notify me when sessions end")),
       settingRow("Weekly usage summary", "Mondays, with notifications on", toggle(p.weeklySummary, "toggle:weekly-summary", "Weekly usage summary on Mondays")),
       settingRow("Limit alerts", "As a plan limit fills, with notifications on", toggle(p.limitAlerts, "toggle:limit-alerts", "Limit alerts")),
       settingRow("Keep the display on", "During your own timers", toggle(p.keepDisplayAwake, "toggle:display", "Keep the display on during my timers")),
       settingRow("Battery protection", "Stop sessions on battery at", battery)),
+    ...scheduleRows(state.schedule),
     el("div", { class: "group-title", text: "Agents" }),
     el("div", { class: "group" },
       ...agentRows,
-      ...(state.agents || []).filter(a => a.mcp && a.mcp !== "unsupported").map(a =>
-        settingRow(a.name + " MCP", a.mcp, a.mcp === "connected"
-          ? button("small-button", "Disconnect", "mcp-disconnect:" + a.key)
-          : button("small-button", a.mcp === "stale" ? "Repair" : "Connect", "mcp-connect:" + a.key))),
-      el("div", { class: "group-title", text: "Save prompts locally" }),
-      ...(state.agents || []).map(a => settingRow(a.name, a.status === "connected" ? "New prompts on this PC" : "When connected",
-        toggle(a.savePrompts, "toggle:save-prompts:" + a.key, "Save prompts from " + a.name))),
-      el("div", { class: "group-title", text: "MCP access" }),
-      ...[["system","System health"],["usage","Usage"],["prompts","Prompts"],["sessionControl","Session control"]].map(([key,label]) =>
-        settingRow("MCP · " + label, null, toggle(!!p.permissions?.[key], "policy:" + key, "MCP access to " + label))),
-      settingRow("Follow existing Codex login", "Off uses Barista’s separate profile", toggle(p.follow, "toggle:follow", "Follow Codex login")),
-      p.follow ? null : settingRow("Barista’s ChatGPT profile", null, el("div", {class:"row"},
-        button("small-button", "Sign in", "chatgpt:login"), button("small-button", "Sign out", "chatgpt:logout"))),
       settingRow("Claude app (Cowork)", "Awake while it’s working", toggle(p.watchCowork, "toggle:watch-cowork", "Keep awake while the Claude app works")),
       settingRow("ChatGPT app", "Awake while it’s working", toggle(p.watchChatgpt, "toggle:watch-chatgpt", "Keep awake while the ChatGPT app works")),
       settingRow("Claude plan limits", "From your Claude account, read-only", toggle(p.claudeAccountLimits, "toggle:claude-account", "Show Claude plan limits from your Claude account")),
@@ -649,6 +658,9 @@ setInterval(() => {
   if (node && manual && !manual.indefinite) {
     const remaining = Math.max(0, (manual.endsAt - Date.now()) / 1000);
     node.textContent = clock(remaining);
+    document.querySelectorAll("[data-add]").forEach(control => {
+      control.disabled = !canAddTime(remaining, Number(control.dataset.add));
+    });
     const fill = document.querySelector("#countdown-bar > div");
     if (fill && manual.total) {
       const fraction = Math.max(0, Math.min(1, 1 - remaining / manual.total));
@@ -663,6 +675,12 @@ setInterval(() => {
 }, 250);
 
 document.addEventListener("keydown", (event) => {
+  const preset = { "1":900, "2":3600, "3":14400, "0":"forever" }[event.key];
+  if (preset && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+      state && ui.view === "main" && !state.manual && !state.batteryBlocked && !event.target.matches("input,select,textarea")) {
+    event.preventDefault();
+    send("start:" + preset);
+  }
   if (event.key === "Escape") {
     event.preventDefault();
     if (ui.view !== "main") go("main"); else send("panel:hide");
@@ -731,7 +749,11 @@ function mockCommand(cmd) {
     mock.manual = seconds ? { indefinite: false, total: seconds, endsAt: Date.now() + seconds * 1000 } : { indefinite: true };
     mock.awake = true;
   } else if (command === "stop-manual") { mock.manual = null; mock.awake = mock.tasks.length > 0; }
-  else if (command === "add" && mock.manual && !mock.manual.indefinite) { mock.manual.endsAt += 900000; mock.manual.total += 900; }
+  else if (command === "add" && mock.manual && !mock.manual.indefinite) {
+    const seconds = Number(argument);
+    mock.manual.endsAt += seconds * 1000;
+    mock.manual.total += seconds;
+  }
   else if (command === "cancel") { mock.tasks = mock.tasks.filter((t) => t.id !== argument); }
   else if (command === "stop-all") { mock.tasks = []; mock.manual = null; mock.awake = false; }
   else if (command === "toggle") {

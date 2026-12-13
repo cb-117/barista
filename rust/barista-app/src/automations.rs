@@ -1,5 +1,5 @@
-//! Local wall-clock schedules and explicit process holds.
-use barista_core::{session::AwakeSession, CoffeeError, EndReason, Result, SessionSource};
+//! Local wall-clock schedules.
+use barista_core::{session::AwakeSession, EndReason, SessionSource};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 
@@ -99,7 +99,7 @@ pub fn tick(s: &mut AwakeSession, schedule: &mut Schedule) -> bool {
     let mut current = s
         .sessions()
         .iter()
-        .find(|lease| lease.source == SessionSource::Application && lease.title == "Scheduled hours" && lease.process_id.is_none())
+        .find(|lease| lease.source == SessionSource::Application && Some(&lease.id) == previous.as_ref())
         .cloned();
     let end = schedule.active_until(&now);
     if current.is_none() {
@@ -155,48 +155,73 @@ pub fn tick(s: &mut AwakeSession, schedule: &mut Schedule) -> bool {
     schedule.lease_id != previous || schedule.paused_until != prior_pause
 }
 
-/// The service checks process start time again on refresh to prevent PID reuse.
-pub fn hold_app(s: &mut AwakeSession, pid: i32, minutes: Option<u16>, display: bool) -> Result<String> {
-    if pid <= 0 || minutes.is_some_and(|n| !(1..=1440).contains(&n)) {
-        return Err(CoffeeError::msg("Choose a live process and a duration from 1 to 1440 minutes."));
-    }
-    let duration = minutes.map(|v| f64::from(v) * 60.0);
-    s.acquire(
-        &format!("While process {pid} runs"),
-        SessionSource::Application,
-        duration,
-        display,
-        Some(pid),
-        duration,
-        false,
-    )
-    .map(|lease| lease.id)
+pub const PRESETS: [&str; 5] = [
+    "Workdays 8–5",
+    "Every day 9–6",
+    "Overnight 10 PM–6 AM",
+    "Weekends 10–4",
+    "Always on",
+];
+
+fn preset(index: usize) -> Option<Rule> {
+    let (days, start, end) = match index {
+        0 => ((2..=6).collect(), 8, 17),
+        1 => ((1..=7).collect(), 9, 18),
+        2 => ((1..=7).collect(), 22, 6),
+        3 => (vec![1, 7], 10, 16),
+        4 => ((1..=7).collect(), 0, 0),
+        _ => return None,
+    };
+    Some(Rule {
+        days,
+        start: start * 60,
+        end: end * 60,
+    })
 }
 
-pub fn until(s: &mut AwakeSession, minute: u16) -> Result<()> {
-    s.refresh();
-    let invalid = || CoffeeError::msg("Choose a valid local end time within 24 hours.");
-    let today = Local
-        .timestamp_opt(s.clock().floor() as i64, 0)
-        .single()
-        .ok_or_else(invalid)?
-        .date_naive();
-    let end = [today, today.succ_opt().ok_or_else(invalid)?]
-        .into_iter()
-        .filter_map(|d| wall_time(d, minute))
-        .map(|v| v as f64 - s.clock())
-        .find(|n| *n > 0.0 && *n <= 86400.0)
-        .ok_or_else(invalid)?;
-    s.acquire(
-        "My coffee break",
-        SessionSource::Manual,
-        Some(end),
-        s.keep_display_awake(),
-        None,
-        None,
-        true,
-    )
-    .map(|_| ())
+impl Schedule {
+    /// Both the native tray and the panel use these commands. Only edit the selected rule.
+    pub fn edit(&mut self, action: &str) -> Option<()> {
+        match action {
+            "enabled" => self.enabled = !self.enabled,
+            "resume" => self.paused_until = None,
+            "display" => {
+                self.keep_display_awake = !self.keep_display_awake;
+                return Some(());
+            }
+            "add" => self.rules.push(preset(3)?),
+            _ => {
+                let (index, field) = action.split_once(':')?;
+                let index = index.parse::<usize>().ok()?;
+                if index >= self.rules.len() {
+                    return None;
+                }
+                if field == "remove" && self.rules.len() > 1 {
+                    self.rules.remove(index);
+                } else {
+                    let rule = &mut self.rules[index];
+                    let (field, raw) = field.split_once(':')?;
+                    let n = raw.parse::<u16>().ok()?;
+                    match field {
+                        "preset" => *rule = preset(n.into())?,
+                        "day" if (1..=7).contains(&n) => {
+                            let day = n as u8;
+                            if rule.days.contains(&day) {
+                                rule.days.retain(|d| *d != day);
+                            } else {
+                                rule.days.push(day);
+                            }
+                        }
+                        "start" if n < 1440 => rule.start = n,
+                        "end" if n < 1440 => rule.end = n,
+                        _ => return None,
+                    }
+                }
+            }
+        }
+        self.paused_until = None;
+        Some(())
+    }
 }
 
 #[cfg(test)]
@@ -218,6 +243,40 @@ mod tests {
             Box::new(|| None),
         )
     }
+    #[test]
+    fn schedule_controls_preserve_other_rules_and_survive_restart() {
+        let mut schedule = Schedule::default();
+        schedule.edit("enabled").unwrap();
+        schedule.edit("add").unwrap();
+        let weekend = schedule.rules[1].clone();
+        for (n, (start, end, days)) in [(480, 1020, 5), (540, 1080, 7), (1320, 360, 7), (600, 960, 2), (0, 0, 7)]
+            .into_iter()
+            .enumerate()
+        {
+            schedule.edit(&format!("0:preset:{n}")).unwrap();
+            let rule = &schedule.rules[0];
+            assert_eq!((rule.start, rule.end, rule.days.len()), (start, end, days));
+        }
+        schedule.edit("0:day:1").unwrap();
+        schedule.edit("0:start:364").unwrap();
+        schedule.edit("0:end:1201").unwrap();
+        assert_eq!(schedule.rules[1], weekend);
+        assert!(!schedule.rules[0].days.contains(&1));
+        assert_eq!(schedule.rules[0].start, 364);
+        assert_eq!(schedule.rules[0].end, 1201);
+        schedule.edit("1:remove").unwrap();
+        schedule.paused_until = Some(12345);
+        schedule.edit("display").unwrap();
+        assert_eq!(schedule.paused_until, Some(12345));
+        let saved = serde_json::to_string(&schedule).unwrap();
+        for invalid in ["0:remove", "0:day:8", "0:start:1440", "0:preset:5", "1:end:20"] {
+            assert_eq!(schedule.edit(invalid), None);
+        }
+        assert_eq!(serde_json::from_str::<Schedule>(&saved).unwrap(), schedule);
+        schedule.edit("resume").unwrap();
+        assert!(schedule.paused_until.is_none());
+    }
+
     #[test]
     fn overnight_and_adjacent_intervals_are_one_window() {
         let mut schedule = Schedule::default();
@@ -264,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_stop_pauses_the_schedule_even_when_the_history_is_full() {
+    fn stop_all_pauses_the_schedule_even_when_the_history_is_full() {
         let mut s = session(Arc::new(AtomicI64::new(monday(10).timestamp())));
         let mut schedule = Schedule {
             enabled: true,
@@ -275,9 +334,7 @@ mod tests {
             s.acquire("Build", SessionSource::Agent, Some(120.0), false, None, None, false)
                 .unwrap();
         }
-        let ids: Vec<_> = s.sessions().iter().map(|s| s.id.clone()).collect();
-        let stop = serde_json::from_value(serde_json::json!({"action":"cancel","ids": ids})).unwrap();
-        assert!(s.handle(stop).ok);
+        s.stop(EndReason::Stopped);
         tick(&mut s, &mut schedule);
         assert_eq!(schedule.paused_until, Some(monday(17).timestamp()));
         assert!(!s.is_active());
@@ -296,22 +353,5 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(schedule.active_until(&at), Some(i64::MAX));
-    }
-
-    #[test]
-    fn process_holds_end_at_timeout_and_never_replace_manual_timer() {
-        let clock = Arc::new(AtomicI64::new(monday(10).timestamp()));
-        let mut s = session(clock.clone());
-        until(&mut s, 11 * 60).unwrap();
-        assert_eq!(s.manual_session().unwrap().expires_at, Some(monday(11).timestamp() as f64));
-        assert!(until(&mut s, 1440).is_err());
-        assert!(hold_app(&mut s, 41, None, false).is_err());
-        assert!(hold_app(&mut s, 42, Some(0), true).is_err());
-        hold_app(&mut s, 42, Some(10), true).unwrap();
-        assert_eq!(s.sessions().len(), 2);
-        clock.fetch_add(600, Ordering::Relaxed);
-        s.refresh();
-        assert_eq!(s.sessions().len(), 1);
-        assert!(s.manual_session().is_some());
     }
 }

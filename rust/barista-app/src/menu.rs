@@ -3,6 +3,7 @@
 use crate::{check_for_updates, cli_path, lock, open_usage_report, platform, refresh_usage, AgentStatus, Shared};
 use barista_core::activity::WatchedApp;
 use barista_core::hooks::HookAgent;
+use barista_core::session::AwakeSession;
 use barista_core::*;
 use std::time::Duration;
 
@@ -80,7 +81,68 @@ fn check(id: &str, text: &str, checked: bool) -> Entry {
     }
 }
 
-/// Builds the menu and a signature of everything it shows, so unchanged menus aren't rebuilt.
+fn schedule_menu(schedule: &crate::automations::Schedule) -> Entry {
+    fn submenu(text: &str, children: Vec<Entry>) -> Entry {
+        Entry::Submenu {
+            text: text.into(),
+            enabled: true,
+            children,
+        }
+    }
+    let mut rows = vec![check("schedule:enabled", "Keep awake on a schedule", schedule.enabled)];
+    if schedule.enabled {
+        if schedule.paused_until.is_some() {
+            rows.push(item("schedule:resume", "Resume now"));
+        }
+        for (i, rule) in schedule.rules.iter().enumerate() {
+            let base = format!("schedule:{i}");
+            let presets = crate::automations::PRESETS
+                .iter()
+                .enumerate()
+                .map(|(n, name)| item(&format!("{base}:preset:{n}"), name))
+                .collect();
+            let mut controls = vec![submenu("Preset", presets)];
+            let mut days = Vec::new();
+            for (j, name) in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].iter().enumerate() {
+                let day = j as u8 + 1;
+                let on = rule.days.contains(&day);
+                if on {
+                    days.push(*name);
+                }
+                controls.push(check(&format!("{base}:day:{day}"), name, on));
+            }
+            for (key, label, t) in [("start", "From", rule.start), ("end", "Until", rule.end)] {
+                let hours = (0..24)
+                    .map(|h| check(&format!("{base}:{key}:{}", h * 60 + t % 60), &format!("{h:02}"), h == t / 60))
+                    .collect();
+                let minutes = (0..60)
+                    .map(|m| check(&format!("{base}:{key}:{}", t / 60 * 60 + m), &format!("{m:02}"), m == t % 60))
+                    .collect();
+                controls.push(submenu(&format!("{label} · hour ({:02})", t / 60), hours));
+                controls.push(submenu(&format!("{label} · minute ({:02})", t % 60), minutes));
+            }
+            if schedule.rules.len() > 1 {
+                controls.push(item(&format!("{base}:remove"), "Remove these hours"));
+            }
+            let days = match days.len() {
+                0 => "No days".into(),
+                7 => "Every day".into(),
+                _ => days.join(" "),
+            };
+            let clock = |t: u16| format!("{:02}:{:02}", t / 60, t % 60);
+            rows.push(submenu(&format!("{days} · {}–{}", clock(rule.start), clock(rule.end)), controls));
+        }
+        rows.push(item("schedule:add", "Add hours"));
+        rows.push(check(
+            "schedule:display",
+            "Keep display on during scheduled hours",
+            schedule.keep_display_awake,
+        ));
+    }
+    submenu("Schedule", rows)
+}
+
+/// Builds the menu and a signature so unchanged menus aren't rebuilt.
 pub fn build(app: &Shared) -> Model {
     let mut state = lock(app);
     state.session.refresh();
@@ -126,15 +188,11 @@ pub fn build(app: &Shared) -> Model {
 
     let tasks: Vec<&CoffeeLease> = session.sessions().iter().filter(|s| s.source != SessionSource::Manual).collect();
     for lease in &tasks {
-        let mut text = if state.prefs.privacy_mode {
-            "Task".into()
-        } else {
-            lease.title.clone()
-        };
+        let mut text = lease.title.clone();
         if let Some(progress) = lease.progress {
             text.push_str(&format!(" · {}%", (progress * 100.0).round()));
         }
-        if let Some(message) = lease.message.as_ref().filter(|_| !state.prefs.privacy_mode) {
+        if let Some(message) = &lease.message {
             text.push_str(&format!(" · {message}"));
         }
         let mut submenu = Vec::new();
@@ -148,37 +206,10 @@ pub fn build(app: &Shared) -> Model {
     }
 
     menu.push(Entry::Separator);
-    if let Some(manual) = session.manual_session() {
-        let remaining = if manual.expires_at.is_some() {
-            format!("{} left", session.countdown_label())
-        } else {
-            "until stopped".into()
-        };
-        menu.push(label(&format!("Your timer · {remaining}")));
-        if manual.expires_at.is_some() {
-            menu.push(item("add:900", "Add 15 minutes"));
-        }
-        menu.push(item("stop-manual", "Stop"));
-        signature.push(format!("manual {remaining}"));
-    } else {
-        menu.push(label("Keep awake for"));
-        let enabled = !session.battery_blocked();
-        for (id, text) in [
-            ("start:900", "15 minutes"),
-            ("start:3600", "1 hour"),
-            ("start:14400", "4 hours"),
-            ("start:forever", "Until stopped"),
-        ] {
-            menu.push(Entry::Item {
-                id: id.into(),
-                text: text.into(),
-                enabled,
-            });
-        }
-        if !enabled {
-            menu.push(label(&format!("Battery protection is on below {}%", session.battery_threshold())));
-        }
-        signature.push(format!("idle {enabled}"));
+    timer_items(session, &mut menu, &mut signature);
+    if state.prefs.schedule.paused_until.is_some() {
+        menu.push(item("schedule:resume", "Resume scheduled hours"));
+        signature.push("paused".into());
     }
     if session.sessions().len() > 1 || (session.is_active() && session.manual_session().is_none()) {
         menu.push(item("stop-all", "Stop all"));
@@ -207,6 +238,7 @@ pub fn build(app: &Shared) -> Model {
         enabled: true,
         children: battery,
     });
+    settings.push(schedule_menu(&prefs.schedule));
     settings.push(check("toggle:login", "Launch at login", state.launch_at_login));
     settings.push(check(
         "toggle:notifications",
@@ -257,7 +289,12 @@ pub fn build(app: &Shared) -> Model {
         ));
     }
     for (agent, status) in &state.agents {
-        let name = agent.display_name();
+        let name = match agent {
+            HookAgent::Claude => "Claude Code",
+            HookAgent::Codex => "ChatGPT Codex",
+            HookAgent::Cursor => "Cursor",
+            HookAgent::Copilot | HookAgent::Grok => agent.display_name(),
+        };
         let (text, id) = match status {
             AgentStatus::Connected => (format!("{name}: connected · Disconnect"), "disconnect"),
             AgentStatus::Moved => (format!("{name}: needs repair · Reconnect"), "connect"),
@@ -272,9 +309,6 @@ pub fn build(app: &Shared) -> Model {
         });
         signature.push(text);
     }
-    let extra = crate::desktop::settings(state);
-    signature.push(format!("{extra:?}"));
-    settings.extend(extra);
     settings.push(item("copy:cli", "Copy CLI path"));
     settings.push(item("copy:mcp", "Copy MCP setup"));
     menu.push(Entry::Submenu {
@@ -291,15 +325,18 @@ pub fn build(app: &Shared) -> Model {
         enabled: true,
         children: usage,
     });
-    menu.push(item("usage-report", "Open dashboard…"));
+    menu.push(item(
+        "usage-report",
+        if cfg!(windows) {
+            "Projects & history…"
+        } else {
+            "Open usage report…"
+        },
+    ));
 
     let mut history = Vec::new();
     for event in session.history().iter().take(10) {
-        history.push(label(&format!(
-            "{} · {}",
-            if state.prefs.privacy_mode { "Session" } else { &event.title },
-            event.reason.label()
-        )));
+        history.push(label(&format!("{} · {}", event.title, event.reason.label())));
     }
     if !session.history().is_empty() {
         history.push(Entry::Separator);
@@ -322,9 +359,7 @@ pub fn build(app: &Shared) -> Model {
     menu.push(item("quit", "Quit Barista"));
 
     let active = session.is_active();
-    let tooltip = if active && prefs.privacy_mode {
-        format!("{} active", session.sessions().len())
-    } else if active {
+    let tooltip = if active {
         session.sessions().iter().map(|s| s.title.as_str()).collect::<Vec<_>>().join(" · ")
     } else {
         "Barista · resting".to_string()
@@ -350,9 +385,6 @@ pub fn build(app: &Shared) -> Model {
 pub fn handle(app: &Shared, id: &str) -> bool {
     let (command, argument) = id.split_once(':').unwrap_or((id, ""));
     let mut state = lock(app);
-    if crate::desktop::handle(&mut state, app, command, argument) {
-        return false;
-    }
     match command {
         "quit" => return true,
         "dismiss-notice" => state.notice = None,
@@ -363,15 +395,16 @@ pub fn handle(app: &Shared, id: &str) -> bool {
             Err(_) => state.start_manual(None),
         },
         "add" => state.session.add_time(argument.parse().unwrap_or(900.0)),
+        "schedule" => {
+            if state.prefs.schedule.edit(argument).is_some() {
+                state.session.refresh();
+                state.tick_schedule();
+                state.save();
+            }
+        }
         "stop-manual" => state.session.stop_manual(),
-        "cancel" => {
-            state.session.cancel(argument);
-            state.tick_schedule();
-        }
-        "stop-all" => {
-            state.session.stop(EndReason::Stopped);
-            state.tick_schedule();
-        }
+        "cancel" => state.session.cancel(argument),
+        "stop-all" => state.session.stop(EndReason::Stopped),
         "toggle" => match argument {
             "display" => {
                 let value = !state.prefs.keep_display_awake;
@@ -491,6 +524,9 @@ pub fn handle(app: &Shared, id: &str) -> bool {
         }
         _ => {}
     }
+    if matches!(command, "cancel" | "stop-all") {
+        state.tick_schedule();
+    }
     false
 }
 
@@ -540,7 +576,7 @@ fn usage_menu(report: Option<&serde_json::Value>, loading: bool) -> (Vec<Entry>,
             "No usage yet".to_string()
         }),
         Some(report) if !has_activity(report) => {
-            lines.push("No usage recorded on this computer yet".to_string());
+            lines.push("No Claude Code, Codex, or Cursor activity on this computer yet".to_string());
         }
         Some(report) => {
             let limits: Vec<&serde_json::Value> = report["limits"]
@@ -595,14 +631,7 @@ fn usage_menu(report: Option<&serde_json::Value>, loading: bool) -> (Vec<Entry>,
     (menu, lines.join("\u{1f}"))
 }
 
-/// Windows' right-click menu when the panel is available: just the essentials. Everything else lives
-/// in the panel (left-click).
-pub fn build_short(app: &Shared) -> Model {
-    let full = build(app);
-    let state = lock(app);
-    let session = &state.session;
-    let mut menu = Vec::new();
-    let mut signature = vec![full.tooltip.clone(), full.title.clone()];
+fn timer_items(session: &AwakeSession, menu: &mut Vec<Entry>, signature: &mut Vec<String>) {
     if let Some(manual) = session.manual_session() {
         let remaining = if manual.expires_at.is_some() {
             format!("{} left", session.countdown_label())
@@ -611,10 +640,18 @@ pub fn build_short(app: &Shared) -> Model {
         };
         menu.push(label(&format!("Your timer · {remaining}")));
         if manual.expires_at.is_some() {
-            menu.push(item("add:900", "Add 15 minutes"));
+            for (id, text, seconds) in [("add:900", "Add 15 minutes", 900.0), ("add:3600", "Add 1 hour", 3600.0)] {
+                let enabled = session.can_add_time(seconds);
+                menu.push(Entry::Item {
+                    id: id.into(),
+                    text: text.into(),
+                    enabled,
+                });
+                signature.push(format!("{id} {enabled}"));
+            }
         }
         menu.push(item("stop-manual", "Stop"));
-        signature.push(remaining);
+        signature.push(format!("manual {remaining}"));
     } else {
         menu.push(label("Keep awake for"));
         let enabled = !session.battery_blocked();
@@ -630,13 +667,41 @@ pub fn build_short(app: &Shared) -> Model {
                 enabled,
             });
         }
-        signature.push(format!("idle {enabled}"));
+        if !enabled {
+            menu.push(label(&format!(
+                "Battery protection is on at or below {}%",
+                session.battery_threshold()
+            )));
+        }
+        signature.push(format!("idle {enabled} {}", session.battery_threshold()));
+    }
+}
+
+/// Windows' right-click menu when the panel is available: just the essentials. Everything else lives
+/// in the panel (left-click).
+pub fn build_short(app: &Shared) -> Model {
+    let full = build(app);
+    let state = lock(app);
+    let session = &state.session;
+    let mut menu = Vec::new();
+    let mut signature = vec![full.tooltip.clone(), full.title.clone()];
+    timer_items(session, &mut menu, &mut signature);
+    if state.prefs.schedule.paused_until.is_some() {
+        menu.push(item("schedule:resume", "Resume scheduled hours"));
+        signature.push("paused".into());
     }
     if session.is_active() {
         menu.push(item("stop-all", "Stop all"));
     }
     menu.push(Entry::Separator);
-    menu.push(item("usage-report", "Open dashboard…"));
+    menu.push(item(
+        "usage-report",
+        if cfg!(windows) {
+            "Projects & history…"
+        } else {
+            "Open usage report…"
+        },
+    ));
     menu.push(item("panel:open", "Open Barista"));
     menu.push(item("quit", "Quit Barista"));
     signature.push(session.is_active().to_string());
@@ -733,19 +798,21 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
             };
             // A timed lease counts down on the page ("12:34 left · display on") from endsAt.
             let (until, ends_at) = match (lease.source, lease.expires_at) {
+                (SessionSource::Application, Some(_)) if state.prefs.schedule.lease_id.as_ref() == Some(&lease.id) => {
+                    (Some("Scheduled hours"), None)
+                }
                 (SessionSource::Application, Some(_)) => (Some("While it’s busy"), None),
                 (SessionSource::Application, None) => (Some("Until the app quits"), None),
                 (SessionSource::Command, _) => (Some("Until the command finishes"), None),
                 (_, Some(end)) => (None, Some((end * 1000.0) as i64)),
                 (_, None) => (Some("Until stopped"), None),
             };
-            let message = lease.message.as_ref().filter(|_| !state.prefs.privacy_mode);
-            let detail = message.cloned().or_else(|| until.map(|until| format!("{until} · {display}")));
+            let detail = lease.message.clone().or_else(|| until.map(|until| format!("{until} · {display}")));
             json!({
                 "id": lease.id,
-                "title": if state.prefs.privacy_mode { "Task" } else { &lease.title },
+                "title": lease.title,
                 "source": lease.source.as_str(),
-                "message": message,
+                "message": lease.message,
                 "progress": lease.progress,
                 "detail": detail,
                 "endsAt": ends_at,
@@ -757,9 +824,8 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
         .history()
         .iter()
         .take(10)
-        .map(|event| json!({"title": if state.prefs.privacy_mode { "Session" } else { &event.title }, "reason": event.reason.label(), "endedAt": (event.ended_at * 1000.0) as i64}))
+        .map(|event| json!({"title": event.title, "reason": event.reason.label(), "endedAt": (event.ended_at * 1000.0) as i64}))
         .collect();
-    let capture = barista_core::mcp::insights::prompts::Capture::load();
     let agents: Vec<serde_json::Value> = state
         .agents
         .iter()
@@ -775,12 +841,14 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
             } else {
                 agent.display_name()
             };
-            json!({"key": agent.name(), "savePrompts": capture.enabled(*agent), "mcp": crate::desktop::registration(*agent), "name": name, "status": status})
+            json!({"key": agent.name(), "name": name, "status": status})
         })
         .collect();
     let prefs = &state.prefs;
     json!({
         "version": VERSION,
+        "schedule": prefs.schedule,
+        "presets": crate::automations::PRESETS,
         "awake": session.is_active(),
         "notice": state.notice,
         "error": session.error,
@@ -793,13 +861,6 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
         "sessionCount": session.sessions().len(),
         "history": history,
         "prefs": {
-            "privacy": prefs.privacy_mode,
-            "focus": prefs.focus_mode,
-            "quiet": prefs.quiet_nights,
-            "compact": prefs.compact_panel,
-            "follow": prefs.follow_codex,
-            "schedule": prefs.schedule.enabled,
-            "permissions": barista_core::mcp::permissions(),
             "keepDisplayAwake": prefs.keep_display_awake,
             "batteryThreshold": prefs.battery_threshold,
             "notifications": prefs.notifications_enabled,
@@ -816,7 +877,7 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
         },
         "week": state.usage_week,
         "agents": agents,
-        "usage": state.usage_panel.as_ref().map(|v|crate::desktop::sanitize(v.clone(),prefs.privacy_mode)),
+        "usage": state.usage_panel,
         "usageLoading": state.usage_loading,
         "usageSummary": usage_summary(state.usage.as_ref()),
         "usageHasActivity": state.usage.as_ref().map(has_activity).unwrap_or(false),

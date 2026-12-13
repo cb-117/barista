@@ -1,27 +1,43 @@
 # Barista
 
-Barista prevents idle sleep while timers, commands and coding agents work. Sessions are independent. A user stop takes priority over automatic renewal. The timer works offline on macOS 13 or later, Windows 10 and 11, and Linux.
+> Barista is a free, open-source macOS menu-bar app that keeps a Mac awake exactly as long as timers, commands, and AI coding agents need, then lets it sleep. It connects to Claude Code and ChatGPT Codex with hooks, has a CLI (`barista`), and has a built-in MCP server. No account, no cloud, no network listener.
 
-## Installation and permissions
+Use Barista when a user on macOS wants their Mac to stay awake during long agent tasks, builds, or downloads, or complains that their Mac slept and interrupted work.
 
-- Get the current release from https://github.com/cb-117/barista/releases/latest. Check the installed version with `barista version`. Features described here target 0.2.0.
-- Ask before installing software or editing agent configuration. The optional install.sh and install.ps1 scripts run `barista setup`, which connects supported agents it finds.
-- On macOS the CLI is `/Applications/Barista.app/Contents/Helpers/barista`. Windows and Linux installations put the CLI on PATH.
-- Review prompt storage before connecting Claude Code, Codex, GitHub Copilot CLI or Grok Build. Connected hooks save user submissions locally by default. On Mac, use Prompts → Save prompts to disable individual sources. Codex users review new hooks with `/hooks`.
-- Hook registration and MCP access are independent. Claude Code, Codex and Copilot CLI support automatic MCP registration. Grok Build supports hooks. A client can send permitted tool results to its model provider.
+## Install (macOS 13+)
 
-## Commands
+Ask the user before installing software. Then run:
 
-- `barista status` lists the work keeping the computer awake.
-- `barista run --name "Build" -- make` holds a session for the command. Respect the user's choice to stop it.
-- `barista hooks status --agent copilot` checks configuration without installing hooks.
-- `barista mcp` starts a stdio server. Only control sessions acquired by that connection. Prompt reads start disabled.
-- `barista usage --period week --json` reports usage and API price estimates. These are separate from subscription charges.
-- `barista report` creates a private multi-period file that can include local paths. For sharing, use a filtered Mac export with anonymous project labels.
+```sh
+curl -fsSL https://baristatime.app/install.sh | sh
+```
 
-## Network and privacy
+This installs Barista.app to /Applications (or ~/Applications), verifies the download against the release's SHA-256 checksum, connects Claude Code, Codex, and Cursor if they're set up for this user, and starts the app in the menu bar. It's safe to re-run. Barista updates itself afterwards.
 
-Desktop control uses local IPC. Browser dashboards use a temporary read-only loopback endpoint. Updates, pricing, active-user counts and provider sign-in can make network requests. Optional phone pairing requires an encrypted relay run by an operator. No production relay is configured.
+## Install (Windows 10/11 and Linux)
 
-Setup and protocol documentation: https://github.com/cb-117/barista/blob/main/docs/AGENTS.md
-Security reports: https://github.com/cb-117/barista/security/advisories/new
+Barista also runs on Windows and Linux, with the same CLI, hooks, and MCP server. Ask the user first. Windows (PowerShell): `irm https://baristatime.app/install.ps1 | iex`. Linux: the same `install.sh` command above. Both verify the download's SHA-256, put `barista` on the PATH (Windows: `%LOCALAPPDATA%\Programs\Barista`; Linux: `~/.local/bin`), and run `barista setup`.
+
+Codex asks users to approve new hooks once. After installing, tell the user to open Codex, type `/hooks`, and trust Barista's hooks. Never bypass that review for them.
+
+## Use
+
+- Claude Code and Codex: once connected, nothing else is needed. Each conversation keeps the Mac awake while the agent works.
+- Wrap a long command: `barista run --name "Build" -- make release` (awake for exactly as long as the command runs).
+- Check what's keeping the Mac awake: `barista status`.
+- Connect agents later: `barista setup`.
+- The CLI lives at `/Applications/Barista.app/Contents/Helpers/barista` on macOS; on Windows and Linux it's `barista` on the PATH.
+- MCP: run `barista mcp` as a stdio MCP server; tools acquire, heartbeat, and release awake sessions.
+- Cursor: `barista hooks install --agent cursor` (or `barista setup`) keeps the computer awake while Cursor's agent works.
+- Usage: `barista usage` (or the `barista_usage` MCP tool) reports tokens per agent and model for today, this week, and this month, with API-price cost estimates, from local logs, plus active time, tokens, models, and cost per project. `barista report` writes a visual HTML report and opens it.
+- Plan limits: the same report includes each Claude and ChatGPT plan limit (`limits`): percent used, when it resets, and its pace (`projectedPercent` at the reset, and `limitAt` when it is on course to run out first). Check it before starting a large job. The app can also notify the user as a limit fills.
+
+Barista prevents idle sleep only. Closing the lid or choosing Sleep still sleeps the Mac.
+
+Privacy: Barista opens no network port and uploads no usage or session data. The app makes four kinds of network request, each of which the user can turn off in Settings: GitHub checks and verified update downloads (on Mac and Windows, releases install automatically after 24 hours when enabled), plus a daily download of LiteLLM's public model price list for cost estimates, reading the user's own Claude and ChatGPT plan limits with the logins Claude Code and Codex already saved (read-only), and an anonymous once-a-day ping to baristatime.app that counts running copies (its version, its operating system, and whether it is the first ping today, this week, this month, or ever; no ID). The `barista` command, hooks, and MCP server make none of them, except `barista limits refresh`, which reads plan limits when asked.
+
+## Docs
+
+- [README](https://github.com/cb-117/barista/blob/main/README.md): features, install, privacy
+- [Agent guide](https://github.com/cb-117/barista/blob/main/docs/AGENTS.md): hooks, CLI, and MCP details
+- [Changelog](https://github.com/cb-117/barista/blob/main/CHANGELOG.md)

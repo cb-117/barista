@@ -10,6 +10,13 @@ func scheduleChecks() {
         calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute))!
     }
     // Nov 2, 2026 is a Monday; Nov 6 a Friday; Nov 7 a Saturday.
+    let presets = ScheduleRule.presets.map { AwakeSchedule(enabled: true, rules: $0.rules) }
+    precondition(presets.count == 5)
+    precondition(presets[0].activeUntil(at(2, 8), calendar: calendar) == at(2, 17))
+    precondition(presets[1].activeUntil(at(7, 9), calendar: calendar) == at(7, 18))
+    precondition(presets[2].activeUntil(at(6, 22), calendar: calendar) == at(7, 6))
+    precondition(presets[3].activeUntil(at(7, 10), calendar: calendar) == at(7, 16))
+    precondition(presets[4].activeUntil(at(2, 0), calendar: calendar) == .distantFuture)
     var schedule = AwakeSchedule(enabled: true, rules: [.workweek])
     precondition(schedule.activeUntil(at(2, 8), calendar: calendar) == at(2, 17), "Starts at 8:00 on Monday")
     precondition(schedule.activeUntil(at(2, 12, 30), calendar: calendar) == at(2, 17), "Midday Monday")

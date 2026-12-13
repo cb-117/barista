@@ -1,15 +1,16 @@
-//! Read ChatGPT limits via Codex's stdio app server. Codex owns the browser and sign-in.
+//! ChatGPT plan limits from your ChatGPT account: the numbers Codex's `/status` shows.
+//! Uses Codex's saved login read-only (never refreshed, written, logged, or put on a command
+//! line). docs/USAGE.md, "Plan limits", ChatGPT plan, source 0, is the specification.
+use crate::claude_account::{fetch, header_safe, FetchError};
 use crate::hooks::write_atomically;
 use crate::models::{format_date, now, parse_date, to_json, VERSION};
 use crate::usage::{data_dir, CodexLimits};
 use serde_json::{json, Map, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
 pub const ACCOUNT_LIMITS_FILE: &str = "codex-account-limits.json";
+const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 
 /// Results older than this aren't shown.
 pub const MAX_AGE: f64 = 3600.0;
@@ -42,135 +43,105 @@ impl Skipped {
 
 pub const UPDATED_MESSAGE: &str = "ChatGPT account limits updated.";
 
+/// The test override, if set.
+fn auth_override() -> Option<PathBuf> {
+    std::env::var_os("BARISTA_CODEX_AUTH").filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
+/// Codex's saved login: `auth.json` in `CODEX_HOME` (default `~/.codex`).
+fn auth_path() -> Option<PathBuf> {
+    if let Some(path) = auth_override() {
+        return Some(path);
+    }
+    let directory = std::env::var_os("CODEX_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))?;
+    Some(directory.join("auth.json"))
+}
+
+/// The endpoint. The override applies only with a test login file, so nothing can send a real
+/// login somewhere else.
+fn usage_url() -> String {
+    if auth_override().is_some() {
+        if let Some(url) = std::env::var("BARISTA_CODEX_USAGE_URL").ok().filter(|u| !u.is_empty()) {
+            return url;
+        }
+    }
+    USAGE_URL.into()
+}
+
+/// Forgets saved account limits (when you turn the setting off).
 pub fn delete_saved(directory: &Path) {
     let _ = fs::remove_file(directory.join(ACCOUNT_LIMITS_FILE));
 }
 
-pub fn refresh() -> Result<(), Skipped> {
-    refresh_profile(false)
-}
-
-fn provider(follow: bool) -> Result<Command, Skipped> {
-    let mut cli = Command::new("codex");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cli.creation_flags(0x08000000);
-    }
-    if !follow {
-        let home = data_dir().join("codex-profile");
-        fs::create_dir_all(&home).map_err(|_| Skipped::NoLogin)?;
-        cli.current_dir(&home)
-            .env("CODEX_HOME", home)
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("CODEX_API_KEY")
-            .env_remove("CODEX_ACCESS_TOKEN")
-            .args(["-c", "cli_auth_credentials_store=\"keyring\""]);
-    }
-    Ok(cli)
-}
-
-pub fn sign_in(logout: bool) -> Result<(), Skipped> {
-    let mut child = provider(false)?
-        .arg(if logout { "logout" } else { "login" })
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| Skipped::NoLogin)?;
-    for _ in 0..900 {
-        if let Ok(Some(status)) = child.try_wait() {
-            if status.success() {
-                if logout {
-                    delete_saved(&data_dir());
-                }
-                return Ok(());
-            }
-            return Err(Skipped::NoLogin);
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    Err(Skipped::NoLogin)
-}
-
-pub fn refresh_profile(follow: bool) -> Result<(), Skipped> {
-    let mut child = provider(follow)?
-        .arg("app-server")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| Skipped::NoLogin)?;
-    let mut input = child.stdin.take().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let thread = std::thread::spawn(move || {
-        let read = || -> Option<Value> {
-            writeln!(
-                input,
-                "{}",
-                json!({"id":1, "method":"initialize", "params":{"clientInfo":{"name":"barista","title":"Barista","version":VERSION}}})
-            )
-            .ok()?;
-            let mut initialized = false;
-            loop {
-                let mut line = Vec::new();
-                if output.by_ref().take(1048576).read_until(b'\n', &mut line).ok()? == 0 || line.len() >= 1048576 {
-                    return None;
-                }
-                let msg: Value = serde_json::from_slice(&line).ok()?;
-                if msg["id"] == 1 && !initialized {
-                    if !msg["result"].is_object() {
-                        return None;
-                    }
-                    writeln!(input, "{}", json!({"method":"initialized"})).ok()?;
-                    writeln!(input, "{}", json!({"id":2, "method":"account/rateLimits/read"})).ok()?;
-                    initialized = true;
-                } else if initialized && msg["id"] == 2 {
-                    return project(&msg["result"]["rateLimits"]);
-                }
-            }
+/// Base64url (padding optional), as JWTs use.
+fn base64url(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for byte in text.trim_end_matches('=').bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
         };
-        let mut read = read;
-        let _ = tx.send(read());
-    });
-    let response = rx.recv_timeout(Duration::from_secs(15));
-    let _ = child.kill();
-    let _ = child.wait();
-    if response.is_ok() {
-        let _ = thread.join();
-    }
-    let usage = response.ok().flatten().ok_or(Skipped::NoLogin)?;
-    save(&data_dir(), &usage, follow).map_err(Skipped::Unreachable)
-}
-
-fn project(limits: &Value) -> Option<Value> {
-    let mut windows = Map::new();
-    for key in ["primary", "secondary"] {
-        let row = &limits[key];
-        if let Some(used) = row["usedPercent"].as_f64().filter(|p| (0.0..=100.0).contains(p)) {
-            windows.insert(
-                format!("{key}_window"),
-                json!({"used_percent":used,
-                "limit_window_seconds":row["windowDurationMins"].as_u64().filter(|m| *m <= 525600).map(|m|m * 60),
-                "reset_at":row["resetsAt"].as_u64()}),
-            );
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
         }
     }
-    let mut value = json!({"rate_limit":windows,"plan_type":limits["planType"].as_str()});
-    if let Some(credits) = limits["credits"].as_object() {
-        value["credits"] = json!({"balance":credits.get("balance").and_then(Value::as_str),
-            "unlimited":credits.get("unlimited").and_then(Value::as_bool)});
-    } else if windows.is_empty() {
-        return None;
+    Some(out)
+}
+
+/// When a JWT expires (Unix seconds): the numeric `exp` of its payload, if that is readable.
+fn token_expiry(token: &str) -> Option<f64> {
+    let payload = token.split('.').nth(1)?;
+    let value: Value = serde_json::from_slice(&base64url(payload)?).ok()?;
+    value.as_object()?.get("exp")?.as_f64()
+}
+
+/// The access token and account ID of a ChatGPT sign-in. A token whose expiry is readable is used
+/// only while it stays valid for more than a minute; one without is sent as it is.
+pub fn usable_login(auth: &Value, now: f64) -> Result<(String, Option<String>), Skipped> {
+    let tokens = auth.get("tokens").ok_or(Skipped::NoLogin)?;
+    let token = tokens
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|t| header_safe(t))
+        .ok_or(Skipped::NoLogin)?;
+    if token_expiry(token).is_some_and(|expires| expires <= now + 60.0) {
+        return Err(Skipped::Expired);
     }
-    Some(value)
+    let account = tokens.get("account_id").and_then(Value::as_str).filter(|a| header_safe(a));
+    Ok((token.to_string(), account.map(String::from)))
+}
+
+/// Asks ChatGPT for the account's limits once and saves them. The previous result stays on any failure.
+pub fn refresh() -> Result<(), Skipped> {
+    let path = auth_path().ok_or(Skipped::NoLogin)?;
+    let auth: Value = serde_json::from_slice(&fs::read(&path).map_err(|_| Skipped::NoLogin)?).map_err(|_| Skipped::NoLogin)?;
+    let (token, account) = usable_login(&auth, now())?;
+    let mut headers = format!("Authorization: Bearer {token}\n");
+    if let Some(account) = account {
+        headers.push_str(&format!("ChatGPT-Account-Id: {account}\n"));
+    }
+    headers.push_str(&format!("User-Agent: Barista/{VERSION}\nAccept: application/json\n"));
+    let usage = fetch(&usage_url(), &headers).map_err(|error| match error {
+        FetchError::Unreachable(detail) => Skipped::Unreachable(detail),
+        FetchError::Status(status) => Skipped::Status(status),
+    })?;
+    save(&data_dir(), &usage).map_err(Skipped::Unreachable)
 }
 
 /// Saves the limits in a response, and nothing else from it.
-fn save(directory: &Path, usage: &Value, follow: bool) -> Result<(), String> {
+fn save(directory: &Path, usage: &Value) -> Result<(), String> {
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let mut kept = Map::new();
     for key in KEPT {
@@ -178,25 +149,8 @@ fn save(directory: &Path, usage: &Value, follow: bool) -> Result<(), String> {
             kept.insert(key.into(), value.clone());
         }
     }
-    let record = json!({"observedAt": format_date(now()), "usage": kept,"follow":follow});
+    let record = json!({"observedAt": format_date(now()), "usage": kept});
     write_atomically(&directory.join(ACCOUNT_LIMITS_FILE), to_json(&record).as_bytes()).map_err(|e| e.to_string())
-}
-
-pub fn selected(directory: &Path, now: f64, logged: Option<CodexLimits>) -> (Option<CodexLimits>, bool) {
-    let account = read(directory, now);
-    let path = directory.join(ACCOUNT_LIMITS_FILE);
-    let follow = match fs::read(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-        result => result
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .is_some_and(|v| v["follow"] == true),
-    };
-    if follow {
-        crate::usage::newest_codex_limits(account, logged)
-    } else {
-        (account, true)
-    }
 }
 
 /// The last saved account limits, unless older than an hour.
@@ -240,14 +194,80 @@ pub fn limits(usage: &Value, observed_at: f64) -> CodexLimits {
 mod tests {
     use super::*;
 
+    /// A token shaped like a JWT whose payload is `payload`.
+    fn jwt(payload: &Value) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let encode = |bytes: &[u8]| -> String {
+            let mut out = String::new();
+            for chunk in bytes.chunks(3) {
+                let n = chunk.iter().fold(0u32, |n, b| (n << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+                for index in 0..=chunk.len() {
+                    out.push(ALPHABET[((n >> (18 - 6 * index)) & 63) as usize] as char);
+                }
+            }
+            out
+        };
+        format!(
+            "{}.{}.signature",
+            encode(b"{\"alg\":\"none\"}"),
+            encode(payload.to_string().as_bytes())
+        )
+    }
+
     #[test]
-    fn provider_payload_is_minimized() {
-        let result = project(&json!({"primary":{"usedPercent":42,"windowDurationMins":300,"account":"private"},
-            "credits":{"balance":"2","id":"private"}}))
-        .unwrap();
-        assert!(!result.to_string().contains("private"));
-        assert_eq!(result["rate_limit"]["primary_window"]["limit_window_seconds"], 18000);
-        assert!(project(&json!({"primary":{"usedPercent":101}})).is_none());
+    fn base64url_decodes_with_and_without_padding() {
+        assert_eq!(base64url("eyJhIjoxfQ").as_deref(), Some(&b"{\"a\":1}"[..]));
+        assert_eq!(base64url("eyJhIjoxfQ==").as_deref(), Some(&b"{\"a\":1}"[..]));
+        assert_eq!(base64url("-_8").as_deref(), Some(&[0xfb, 0xff][..]));
+        assert_eq!(base64url("not base64!"), None);
+    }
+
+    #[test]
+    fn tokens_are_used_only_while_valid() {
+        let now = 1_000_000.0;
+        let auth =
+            |token: &str| json!({"auth_mode": "chatgpt", "tokens": {"access_token": token, "account_id": "acct-1", "refresh_token": "r"}});
+        let fresh = jwt(&json!({"exp": now + 3600.0, "sub": "u"}));
+        assert_eq!(usable_login(&auth(&fresh), now), Ok((fresh.clone(), Some("acct-1".into()))));
+        assert_eq!(usable_login(&auth(&jwt(&json!({"exp": now + 30.0}))), now), Err(Skipped::Expired));
+        assert_eq!(usable_login(&auth(&jwt(&json!({"exp": now - 1.0}))), now), Err(Skipped::Expired));
+        // No readable expiry: sent as it is.
+        for token in ["opaque-token", "a.b.c", &jwt(&json!({"exp": "soon"})), &jwt(&json!([1]))] {
+            assert_eq!(usable_login(&auth(token), now).map(|(t, _)| t), Ok(token.to_string()));
+        }
+        // No account ID: the header is left out.
+        assert_eq!(usable_login(&json!({"tokens": {"access_token": "t"}}), now), Ok(("t".into(), None)));
+    }
+
+    #[test]
+    fn no_chatgpt_sign_in_is_no_login() {
+        let now = 1_000_000.0;
+        for auth in [
+            json!({}),
+            json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-test", "tokens": null}),
+            json!({"tokens": {"access_token": ""}}),
+            json!({"tokens": {"access_token": 5}}),
+            // A token that would add a header line of its own is never sent.
+            json!({"tokens": {"access_token": "t\nX-Extra: 1"}}),
+        ] {
+            assert_eq!(usable_login(&auth, now), Err(Skipped::NoLogin), "{auth}");
+        }
+        assert_eq!(
+            usable_login(&json!({"tokens": {"access_token": "t", "account_id": "a\r\nX-Extra: 1"}}), now),
+            Ok(("t".into(), None))
+        );
+    }
+
+    #[test]
+    fn messages_match_the_specification() {
+        assert_eq!(Skipped::NoLogin.message(), "No Codex login found.");
+        assert_eq!(Skipped::Expired.message(), "Codex's login has expired. Open Codex to renew it.");
+        assert_eq!(Skipped::Status("500".into()).message(), "ChatGPT replied 500.");
+        assert_eq!(
+            Skipped::Unreachable("curl error 7".into()).message(),
+            "Couldn't reach ChatGPT (curl error 7)."
+        );
+        assert_eq!(UPDATED_MESSAGE, "ChatGPT account limits updated.");
     }
 
     #[test]
@@ -296,7 +316,7 @@ mod tests {
             "rate_limit": {"primary_window": {"used_percent": 20, "limit_window_seconds": 18000, "reset_at": 4102444800u64}},
             "credits": {"balance": "5", "unlimited": false}, "promo": null
         });
-        save(&directory, &response, false).unwrap();
+        save(&directory, &response).unwrap();
         let saved = fs::read_to_string(directory.join(ACCOUNT_LIMITS_FILE)).unwrap();
         for private in ["user-123", "acct-1", "someone@example.com", "promo"] {
             assert!(!saved.contains(private), "{private} must not be saved");

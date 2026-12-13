@@ -25,7 +25,6 @@ pub enum HookAgent {
 pub const CURSOR_EVENTS: [&str; 5] = ["beforeSubmitPrompt", "postToolUse", "afterAgentResponse", "stop", "sessionEnd"];
 
 impl HookAgent {
-    pub const SUPPORTED: [HookAgent; 4] = [Self::Claude, Self::Codex, Self::Copilot, Self::Grok];
     pub const ALL: [HookAgent; 5] = [Self::Claude, Self::Codex, Self::Cursor, Self::Copilot, Self::Grok];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -302,11 +301,11 @@ pub fn install(cli_path: &str, agent: HookAgent, settings: Option<&Path>) -> Res
             return Err(CoffeeError::msg("Invalid hooks section. No changes made."));
         }
         let existing = root.get("hooks").and_then(Value::as_object).cloned().unwrap_or_default();
-        if agent
-            .events()
-            .iter()
-            .any(|event| existing.get(*event).is_some_and(|v| !v.is_array()))
-        {
+        if agent.events().iter().any(|event| {
+            existing
+                .get(*event)
+                .is_some_and(|v| !v.as_array().is_some_and(|groups| groups.iter().all(Value::is_object)))
+        }) {
             return Err(CoffeeError::msg("Invalid hook events. No changes made."));
         }
         let mut hooks = removing_ours(&existing);
@@ -805,17 +804,6 @@ impl AgentHook {
         } else {
             event.as_ref().and_then(|e| e["hook_event_name"].as_str())
         };
-        if let (Some(event), Some(name)) = (&event, name) {
-            if self.agent != HookAgent::Cursor && name == self.agent.events()[0] {
-                if let Some(text) = event["prompt"].as_str() {
-                    let folder = event["workspace_roots"][0]
-                        .as_str()
-                        .or_else(|| event["cwd"].as_str())
-                        .map(folder_name);
-                    crate::mcp::insights::prompts::save(self.agent, text, folder);
-                }
-            }
-        }
         if self.agent == HookAgent::Cursor {
             self.handle_cursor(event.as_ref(), name);
             // Cursor reads JSON from every hook; a prompt hook must say whether to continue.

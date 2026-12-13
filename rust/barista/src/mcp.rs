@@ -3,36 +3,7 @@ use crate::connection::AgentConnection;
 use crate::models::*;
 use crate::usage;
 use serde_json::{json, Map, Value};
-use std::collections::{HashSet, VecDeque};
-use std::io::{BufRead, Read, Write};
-use std::sync::LazyLock;
-pub mod config;
-pub mod insights;
-
-static CATALOG: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/mcp.json"))).expect("MCP catalog"));
-const MAX_BYTES: usize = 65536;
-
-#[derive(Default)]
-struct Client {
-    initialized: bool,
-    owned: HashSet<String>,
-    released: VecDeque<String>,
-    snapshot: Option<(std::time::Instant, Value)>,
-}
-
-pub fn permissions() -> Value {
-    let keys = ["system", "usage", "prompts", "sessionControl"];
-    match std::fs::read(usage::data_dir().join("mcp-permissions.json")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"system":true,"usage":true,"prompts":false,"sessionControl":true}),
-        bytes => bytes
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .filter(|v| keys.iter().all(|k| v[*k].is_boolean()))
-            .map(|v| Value::Object(keys.into_iter().map(|k| (k.to_string(), v[k].clone())).collect()))
-            .unwrap_or_else(|| json!({"system":false,"usage":false,"prompts":false,"sessionControl":false})),
-    }
-}
+use std::io::{BufRead, Write};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -55,23 +26,20 @@ pub struct McpServer {
 impl McpServer {
     pub fn run(&self) {
         let stdin = std::io::stdin();
-        let mut client = Client::default();
+        let mut initialized = false;
         let mut reader = stdin.lock();
         let mut line = Vec::new();
         loop {
             line.clear();
-            match (&mut reader).take(1048578).read_until(b'\n', &mut line) {
+            match reader.read_until(b'\n', &mut line) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
-            }
-            if line.len() > 1048576 && !line.ends_with(b"\n") {
-                let _ = reader.skip_until(b'\n');
             }
             while matches!(line.last(), Some(b'\n') | Some(b'\r')) {
                 line.pop();
             }
             let mut response_id = Value::Null;
-            match self.process(&line, &mut client, &mut response_id) {
+            match self.process(&line, &mut initialized, &mut response_id) {
                 Ok(Some(result)) => emit(json!({"jsonrpc": "2.0", "id": response_id, "result": result})),
                 Ok(None) => {}
                 Err(error) => emit(json!({"jsonrpc": "2.0", "id": response_id, "error": {"code": error.code, "message": error.message}})),
@@ -79,7 +47,7 @@ impl McpServer {
         }
     }
 
-    fn process(&self, line: &[u8], client: &mut Client, response_id: &mut Value) -> std::result::Result<Option<Value>, RpcError> {
+    fn process(&self, line: &[u8], initialized: &mut bool, response_id: &mut Value) -> std::result::Result<Option<Value>, RpcError> {
         if line.len() > 1_048_576 {
             return Err(rpc(-32700, "Expected a JSON message under 1 MiB."));
         }
@@ -88,7 +56,7 @@ impl McpServer {
             return Err(rpc(-32600, "Expected a JSON-RPC request object."));
         };
         if let Some(id) = request.get("id") {
-            if !(id.as_str().is_some_and(|s| s.len() <= 1024) || id.is_number()) {
+            if !(id.is_string() || id.is_number()) {
                 return Err(rpc(-32600, "Request ID must be a string or number."));
             }
             *response_id = id.clone();
@@ -114,322 +82,205 @@ impl McpServer {
                 let Some(requested) = params.get("protocolVersion").and_then(Value::as_str) else {
                     return Err(rpc(-32602, "protocolVersion is required."));
                 };
-                if client.initialized {
-                    return Err(rpc(-32602, "Already initialized."));
-                }
-                client.initialized = true;
+                *initialized = true;
                 json!({
                     "protocolVersion": if VERSIONS.contains(&requested) { requested } else { VERSIONS[0] },
-                    "capabilities": {"tools": {"listChanged": false},"resources":{"listChanged":false,"subscribe":false}},
+                    "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "barista", "title": "Barista", "version": VERSION},
                     "instructions": "Keep this computer awake only during active work. Acquire a named session, renew it with heartbeats (default TTL: 300 seconds), report progress, and release your own ID when done or waiting for the user. Sessions stop on expiry, process exit, battery protection, or the user's Stop action. Never reacquire to override a user's Stop. Display stays off-friendly by default. No lid-closed sleep override."
                 })
             }
             "ping" => json!({}),
-
-            _ if !client.initialized => return Err(rpc(-32000, "Initialize first.")),
-            _ => self.dispatch(method, &params, client)?,
+            "tools/list" => {
+                if !*initialized {
+                    return Err(rpc(-32000, "Initialize first."));
+                }
+                if params.contains_key("cursor") {
+                    return Err(rpc(-32602, "This server has no additional tool pages."));
+                }
+                json!({"tools": tools()})
+            }
+            "tools/call" => {
+                if !*initialized {
+                    return Err(rpc(-32000, "Initialize first."));
+                }
+                self.call(&params)?
+            }
+            _ => return Err(rpc(-32601, format!("Unsupported method: {method}"))),
         };
         Ok(Some(result))
     }
 
-    fn dispatch(&self, method: &str, params: &Map<String, Value>, client: &mut Client) -> std::result::Result<Value, RpcError> {
-        if params.contains_key("cursor") {
-            return Err(rpc(-32602, "Invalid cursor."));
-        }
-        let policy = permissions();
-        let tools = rows(&CATALOG["tools"]);
-        let available: Vec<_> = tools
-            .iter()
-            .filter(|t| rows(&t["access"]).iter().all(|a| policy[a.as_str().unwrap()] == true))
-            .collect();
-        let resource = method == "resources/read";
-        match method {
-            "tools/list" => return Ok(json!({"tools":available.iter().map(|t|metadata(t)).collect::<Vec<_>>()})),
-            "resources/list" => {
-                return Ok(
-                    json!({"resources":available.iter().filter(|t|t["resource"]==true).map(|t|json!({"uri":uri(t),"name":name(t),"mimeType":"application/json"})).collect::<Vec<_>>()}),
-                )
-            }
-            "resources/templates/list" => return Ok(json!({"resourceTemplates":[]})),
-            "tools/call" | "resources/read" => {}
-            _ => return Err(rpc(-32601, "Unsupported method.")),
-        }
-        let tool = tools
-            .iter()
-            .find(|t| {
-                if resource {
-                    t["resource"] == true && params.get("uri").and_then(Value::as_str) == Some(uri(t).as_str())
-                } else {
-                    params.get("name").and_then(Value::as_str) == Some(name(t).as_str())
-                }
-            })
-            .ok_or_else(|| rpc(if resource { -32002 } else { -32602 }, "Unknown tool or resource."))?;
-        let full = name(tool);
-        let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        let schema = metadata(tool);
-        let properties = &schema["inputSchema"]["properties"];
-        if !args.is_object()
-            || (resource && params.contains_key("arguments"))
-            || !args.as_object().unwrap().keys().all(|k| properties.get(k).is_some())
-            || !rows(&tool["required"]).iter().all(|k| args.get(k.as_str().unwrap()).is_some())
-        {
-            audit(&full, "invalid");
-            return Err(rpc(-32602, "Unexpected or missing arguments."));
-        }
-        let result = (|| -> std::result::Result<Value, &'static str> {
-            if !available.contains(&tool) {
-                return Err("permission_denied");
-            }
-            if args.as_object().unwrap().iter().any(|(k, v)| !valid(&properties[k], v)) {
-                return Err("invalid_argument");
-            }
-            let state = self
-                .connection
-                .send(&ControlRequest::new(ControlAction::Status))
-                .ok()
-                .filter(|r| r.ok)
-                .and_then(|r| r.state)
-                .ok_or("unavailable")?;
-            let mut output = match tool["name"].as_str().unwrap() {
-                "doctor" | "capabilities" => {
-                    json!({"version":state.version,"connected":true,"permissions":policy,"maxResponseBytes":MAX_BYTES,"tools":available.iter().map(|t|name(t)).collect::<Vec<_>>()})
-                }
-                "status" | "sessions" | "history" | "activity" => client.sessions(&full, &state),
-                "acquire" | "heartbeat" | "extend" | "release" => self.control(client, &full, &args, &state)?,
-                other => client.insights(other, &args, &state)?,
-            };
-            if let Some(key) = tool["list"].as_str() {
-                page(&mut output, key, &args)?
-            }
-            let text = output.to_string();
-            if text.len() > 50000 {
-                return Err("too_large");
-            }
-            if resource {
-                return Ok(json!({"contents":[{"uri":uri(tool),"mimeType":"application/json","text":text}]}));
-            }
-            Ok(
-                json!({"isError":false,"structuredContent":output,"content":[{"type":"text","text":if text.len()<4096{text}else{format!("See structuredContent for {full}.")}}]}),
-            )
-        })();
-        audit(&full, result.as_ref().err().copied().unwrap_or("ok"));
-        match result {
-            Ok(value) => Ok(value),
-            Err(code) if resource => Err(rpc(-32002, code)),
-            Err(code) => Ok(
-                json!({"isError":true,"structuredContent":{"error":{"code":code,"message":code.replace('_'," ")}},"content":[{"type":"text","text":code.replace('_'," ")}]}),
-            ),
-        }
-    }
-
-    fn control(&self, client: &mut Client, name: &str, args: &Value, state: &SessionSnapshot) -> std::result::Result<Value, &'static str> {
-        let id = args["id"].as_str().unwrap_or_default();
-        if name != "barista_acquire" && !client.owned.contains(id) {
-            if name == "barista_release" && client.released.iter().any(|s| s == id) {
-                return Ok(json!({"ok":true}));
-            }
-            return Err("not_owner");
-        }
-        let ttl = Some(args["ttl_seconds"].as_f64().unwrap_or(300.0));
-        let request = match name {
-            "barista_acquire" => {
-                client.owned.retain(|id| state.sessions.iter().any(|s| s.id == *id));
-                ControlRequest {
-                    title: args["title"].as_str().map(str::to_owned),
-                    seconds: ttl,
-                    display: Some(args["display_awake"].as_bool().unwrap_or(false)),
-                    process_id: args["pid"].as_f64().map(|n| n as i32),
-                    max_seconds: Some(args["max_awake_seconds"].as_f64().unwrap_or(28800.0)),
-                    stop_token: state.stop_token.clone(),
-                    ..ControlRequest::new(ControlAction::Acquire)
-                }
-            }
-            "barista_heartbeat" => ControlRequest {
-                seconds: ttl,
-                progress: args["progress"].as_f64(),
-                message: args["message"].as_str().map(str::to_owned),
-                ..ControlRequest::with_id(ControlAction::Heartbeat, id)
-            },
-            "barista_extend" => ControlRequest {
-                seconds: args["seconds"].as_f64(),
-                ..ControlRequest::with_id(ControlAction::Extend, id)
-            },
-            _ => ControlRequest::with_id(ControlAction::Release, id),
+    fn call(&self, params: &Map<String, Value>) -> std::result::Result<Value, RpcError> {
+        let tools = tools();
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+        let Some(tool) = tools.iter().find(|t| t["name"] == name) else {
+            return Err(rpc(-32602, "Unknown tool."));
         };
-        let reply = self.connection.send(&request).ok().filter(|r| r.ok).ok_or("rejected")?;
-        if name == "barista_release" {
-            client.owned.remove(id);
-            if client.released.len() >= 128 {
-                client.released.pop_front();
-            }
-            client.released.push_back(id.to_owned());
-        }
-        let mut result = json!({"ok":true});
-        if let Some(s) = reply.session {
-            if name == "barista_acquire" {
-                client.owned.insert(s.id.clone());
-            }
-            result["session"] = client.session(&s);
-        }
-        Ok(result)
-    }
-}
-
-impl Client {
-    fn session(&self, lease: &CoffeeLease) -> Value {
-        let mut row = json!(lease);
-        let owned = self.owned.contains(&lease.id);
-        row["owned"] = json!(owned);
-        row.as_object_mut().unwrap().retain(|k, _| {
-            !matches!(k.as_str(), "processIdentity" | "processID") && (owned || !matches!(k.as_str(), "title" | "message" | "id"))
-        });
-        row
-    }
-    fn sessions(&self, name: &str, state: &SessionSnapshot) -> Value {
-        let mut active: Vec<_> = state.sessions.iter().map(|s| self.session(s)).collect();
-        let history: Vec<_> = state
-            .history
-            .iter()
-            .map(|s| json!({"source":s.source,"reason":s.reason,"startedAt":format_date(s.started_at),"endedAt":format_date(s.ended_at)}))
+        let arguments = match params.get("arguments") {
+            None => Map::new(),
+            Some(Value::Object(arguments)) => arguments.clone(),
+            Some(_) => return Err(rpc(-32602, "arguments must be an object.")),
+        };
+        let properties = tool["inputSchema"]["properties"].as_object().cloned().unwrap_or_default();
+        let required: Vec<&str> = tool["inputSchema"]["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
             .collect();
-        match name {
-            "barista_sessions" => json!({"sessions":active}),
-            "barista_history" => json!({"history":history}),
-            "barista_activity" => {
-                active.extend(history);
-                active.sort_by(|a, b| b["startedAt"].as_str().cmp(&a["startedAt"].as_str()));
-                json!({"activity":active})
+        if !arguments.keys().all(|key| properties.contains_key(key)) || !required.iter().all(|key| arguments.contains_key(*key)) {
+            return Err(rpc(-32602, format!("Unexpected or missing arguments for {name}.")));
+        }
+        let outcome = (|| -> Result<Value> {
+            if name == "barista_usage" {
+                // Read locally from the agents' logs; the app isn't involved.
+                let period = match arguments.get("period") {
+                    None => usage::Period::Week,
+                    Some(Value::String(text)) => {
+                        usage::Period::parse(text).ok_or_else(|| CoffeeError::msg("period must be today, week, month, or all."))?
+                    }
+                    Some(_) => return Err(CoffeeError::msg("period must be a string.")),
+                };
+                let report = usage::report(&[period]);
+                return Ok(json!({"content": [{"type": "text", "text": to_json(&report)}], "structuredContent": report, "isError": false}));
             }
-            _ => {
-                json!({"ok":true,"state":{"awake":state.awake,"displayAwake":state.display_awake,"batteryBlocked":state.battery_blocked,"batteryThreshold":state.battery_threshold,"sessionCount":active.len(),"sessions":&active[..active.len().min(20)]}})
-            }
-        }
+            let request = match name {
+                "barista_status" => ControlRequest::new(ControlAction::Status),
+                "barista_history" => ControlRequest::new(ControlAction::History),
+                "barista_acquire" => {
+                    let process_id = if arguments.contains_key("pid") {
+                        let value = number(&arguments, "pid", 0.0)?;
+                        if value <= 0.0 || value.round() != value || value > f64::from(i32::MAX) {
+                            return Err(CoffeeError::msg("pid must be a positive process ID."));
+                        }
+                        Some(value as i32)
+                    } else {
+                        None
+                    };
+                    ControlRequest {
+                        title: Some(string(&arguments, "title")?),
+                        seconds: Some(number(&arguments, "ttl_seconds", 300.0)?),
+                        display: Some(boolean(&arguments, "display_awake", false)?),
+                        process_id,
+                        max_seconds: Some(number(&arguments, "max_awake_seconds", 28800.0)?),
+                        ..ControlRequest::new(ControlAction::Acquire)
+                    }
+                }
+                "barista_heartbeat" => ControlRequest {
+                    seconds: Some(number(&arguments, "ttl_seconds", 300.0)?),
+                    progress: if arguments.contains_key("progress") {
+                        Some(number(&arguments, "progress", 0.0)?)
+                    } else {
+                        None
+                    },
+                    message: if arguments.contains_key("message") {
+                        Some(string(&arguments, "message")?)
+                    } else {
+                        None
+                    },
+                    ..ControlRequest::with_id(ControlAction::Heartbeat, string(&arguments, "id")?)
+                },
+                "barista_extend" => ControlRequest {
+                    seconds: Some(number(&arguments, "seconds", 900.0)?),
+                    ..ControlRequest::with_id(ControlAction::Extend, string(&arguments, "id")?)
+                },
+                "barista_release" => ControlRequest::with_id(ControlAction::Release, string(&arguments, "id")?),
+                _ => return Err(CoffeeError::msg("Unknown tool.")),
+            };
+            let reply = self.connection.send(&request)?;
+            let text = to_json(&reply);
+            let structured: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            Ok(json!({"content": [{"type": "text", "text": text}], "structuredContent": structured, "isError": !reply.ok}))
+        })();
+        Ok(outcome.unwrap_or_else(|error| json!({"content": [{"type": "text", "text": error.to_string()}], "isError": true})))
     }
 }
 
-fn rows(value: &Value) -> &[Value] {
-    value.as_array().map(Vec::as_slice).unwrap_or_default()
-}
-fn name(t: &Value) -> String {
-    format!("barista_{}", t["name"].as_str().unwrap())
-}
-fn uri(t: &Value) -> String {
-    format!("barista://{}", t["name"].as_str().unwrap())
-}
-fn metadata(t: &Value) -> Value {
-    let mut properties = json!({});
-    for arg in rows(&t["args"]) {
-        let key = arg.as_str().unwrap();
-        properties[key] = CATALOG["arguments"][key].clone();
-    }
-    if t["list"].is_string() {
-        for key in ["limit", "cursor"] {
-            properties[key] = CATALOG["arguments"][key].clone();
-        }
-        properties["fields"] = json!({"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":t["fields"]}});
-    }
-    let read = !rows(&t["access"]).contains(&json!("sessionControl"));
-    json!({"name":name(t),"description":t["description"],"inputSchema":{"type":"object","additionalProperties":false,"required":rows(&t["required"]),"properties":properties},
-        "annotations":{"readOnlyHint":read,"destructiveHint":false,"idempotentHint":read||t["name"]=="release","openWorldHint":false}})
+fn string(values: &Map<String, Value>, key: &str) -> Result<String> {
+    values
+        .get(key)
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| CoffeeError::msg(format!("{key} must be a string.")))
 }
 
-fn valid(s: &Value, v: &Value) -> bool {
-    match s["type"].as_str() {
-        Some("string") => v.as_str().is_some_and(|text| {
-            let n = text.chars().count() as u64;
-            n >= s["minLength"].as_u64().unwrap_or(0)
-                && n <= s["maxLength"].as_u64().unwrap_or(128)
-                && (!s["enum"].is_array() || rows(&s["enum"]).contains(v))
-                && (!s["pattern"].is_string() || text.bytes().all(|b| b.is_ascii_digit()))
-        }),
-        Some("array") => {
-            !rows(v).is_empty()
-                && rows(v)
-                    .iter()
-                    .enumerate()
-                    .all(|(i, x)| rows(&s["items"]["enum"]).contains(x) && !rows(v)[..i].contains(x))
-        }
-        Some("boolean") => v.is_boolean(),
-        Some("number" | "integer") => v.as_f64().is_some_and(|n| {
-            n.is_finite()
-                && (s["type"] != "integer" || n.fract() == 0.0)
-                && n >= s["minimum"].as_f64().unwrap_or(f64::NEG_INFINITY)
-                && n > s["exclusiveMinimum"].as_f64().unwrap_or(f64::NEG_INFINITY)
-                && n <= s["maximum"].as_f64().unwrap_or(f64::INFINITY)
-        }),
-        _ => false,
+fn number(values: &Map<String, Value>, key: &str, fallback: f64) -> Result<f64> {
+    match values.get(key) {
+        None => Ok(fallback),
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| CoffeeError::msg(format!("{key} must be a finite number."))),
+        Some(_) => Err(CoffeeError::msg(format!("{key} must be a finite number."))),
     }
 }
 
-fn page(data: &mut Value, key: &str, args: &Value) -> std::result::Result<(), &'static str> {
-    let items = data[key].take();
-    let all = rows(&items);
-    let offset = args["cursor"].as_str().and_then(|s| s.parse::<usize>().ok()).unwrap_or_default();
-    if offset > all.len() {
-        return Err("invalid_argument");
+fn boolean(values: &Map<String, Value>, key: &str, fallback: bool) -> Result<bool> {
+    match values.get(key) {
+        None => Ok(fallback),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(CoffeeError::msg(format!("{key} must be a boolean."))),
     }
-    let limit = args["limit"].as_f64().unwrap_or(if key == "projects" { 15.0 } else { 30.0 }) as usize;
-    let mut bytes = 0;
-    let mut page = Vec::new();
-    for mut row in all.iter().skip(offset).take(limit).cloned() {
-        if let Some(fields) = args["fields"].as_array() {
-            row.as_object_mut().unwrap().retain(|k, _| fields.iter().any(|f| f == k));
-        }
-        bytes += row.to_string().len() + 1;
-        if bytes > 24000 {
-            break;
-        }
-        page.push(row);
-    }
-    if offset + page.len() < all.len() {
-        if page.is_empty() {
-            return Err("too_large");
-        }
-        data["nextCursor"] = json!((offset + page.len()).to_string());
-    }
-    data[key] = Value::Array(page);
-    Ok(())
 }
 
 fn emit(message: Value) {
-    let mut line = message.to_string();
-    if line.len() > MAX_BYTES {
-        line = json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32603,"message":"Response too large."}}).to_string();
-    }
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{line}");
-    let _ = out.flush();
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{}", serde_json::to_string(&message).unwrap_or_default());
+    let _ = stdout.flush();
 }
 
-fn audit(tool: &str, outcome: &str) {
-    use std::fs::{self, OpenOptions};
-    let dir = usage::data_dir();
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let path = dir.join("mcp-calls.jsonl");
-    if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-        return;
-    }
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let Ok(mut file) = options.open(path) else { return };
-    let Ok(meta) = file.metadata() else { return };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.nlink() != 1 {
-            return;
-        }
-    }
-    if meta.len() >= 262144 && file.set_len(0).is_err() {
-        return;
-    }
-    let _ = file.write_all(format!("{}\n", json!({"at":format_date(now()),"tool":tool,"result":outcome})).as_bytes());
+fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str], read_only: bool) -> Value {
+    json!({
+        "name": name, "title": title, "description": description,
+        "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false},
+        "annotations": {"readOnlyHint": read_only, "destructiveHint": false, "idempotentHint": read_only || name == "barista_release", "openWorldHint": false}
+    })
+}
+
+fn tools() -> Vec<Value> {
+    let id = json!({"type": "string", "description": "The session ID returned by barista_acquire."});
+    let ttl = json!({"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "default": 300, "description": "Seconds until automatic expiry unless renewed. Use a short lease, then heartbeat during active work."});
+    vec![
+        tool("barista_status", "Inspect awake sessions", "Get awake/display state, active session owners, progress, expiry, and battery protection.", json!({}), &[], true),
+        tool(
+            "barista_acquire",
+            "Keep the computer awake for a task",
+            "Acquire your own expiring awake session. Other agents keep their independent sessions. Default: 5-minute lease, 8-hour hard limit, display may sleep.",
+            json!({
+                "title": {"type": "string", "minLength": 1, "maxLength": 100, "description": "A short human-readable task name shown in Barista's menu."},
+                "ttl_seconds": ttl, "display_awake": {"type": "boolean", "default": false},
+                "pid": {"type": "integer", "minimum": 1, "description": "Optional local process to watch; session ends when that process exits."},
+                "max_awake_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "default": 28800}
+            }),
+            &["title"],
+            false,
+        ),
+        tool(
+            "barista_heartbeat",
+            "Renew task and report progress",
+            "Renew a live session and optionally publish progress/message. An expired or user-stopped session cannot be revived.",
+            json!({"id": id, "ttl_seconds": ttl, "progress": {"type": "number", "minimum": 0, "maximum": 1}, "message": {"type": "string", "maxLength": 200}}),
+            &["id"],
+            false,
+        ),
+        tool("barista_extend", "Extend a session timer", "Add seconds to an existing timer within its original hard limit.", json!({"id": id, "seconds": ttl}), &["id", "seconds"], false),
+        tool(
+            "barista_release",
+            "Release your awake session",
+            "Release your own session when work completes or waits for user input. Other sessions remain active. Repeated releases are safe.",
+            json!({"id": id}),
+            &["id"],
+            false,
+        ),
+        tool("barista_history", "Read recent session completions", "Read the last 20 local session summaries and reasons they ended. No command arguments or output are recorded.", json!({}), &[], true),
+        tool(
+            "barista_usage",
+            "Read coding-agent usage",
+            "Sessions, requests, and tokens for Claude Code and Codex (from their local logs) and Cursor turns, per agent and model, with costs estimated at API list prices (not subscription charges), plus active time, sessions, tokens, models, and cost per project (Git repository). Read locally; nothing is sent anywhere. Also each plan's limits (percent used and reset time) with pace: projectedPercent at the reset, and limitAt when a limit is on course to run out first. Check it before starting a large job.",
+            json!({"period": {"type": "string", "enum": ["today", "week", "month", "all"], "default": "week", "description": "today, this week (from Monday), this month, or all time, in local time."}}),
+            &[],
+            true,
+        ),
+    ]
 }

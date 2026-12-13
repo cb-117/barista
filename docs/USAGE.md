@@ -119,11 +119,130 @@ active time with runs split at local midnight; tokens and cost by the local date
 
 ## Plan limits
 
-Claude Code signs in with its own client. The optional Barista status line reads the `rate_limits` field from Claude Code, chains an existing status line and records a timestamp and window values. The Mac can also use a recent local Claude desktop snapshot. Refreshing a status line requires a new response in Claude Code. Barista does not sign in to Claude.ai or retrieve Claude Code credentials.
+Each plan's remaining allowance, shown beside usage. Percentages come from the agents themselves.
 
-For ChatGPT, choose **Sign in with ChatGPT** for an isolated Codex profile or explicitly follow the existing Codex login. Authentication and refresh are handled by Codex. Barista requests `account/rateLimits/read` over local app-server stdio and saves the observation time, profile mode, plan, credits and windows. An isolated profile with stale data shows unavailable limits after one hour. It never borrows fresher values from another account’s session logs. Without a connected profile, Codex’s local log observations can still describe that activity. Local token totals always describe the configured agent logs, even when plan limits come from a separate account.
+**Claude plan** (Claude Code, Cowork, and Claude chat share it). Three sources; the one observed most
+recently wins:
 
-The `limits` array contains the available plans, windows and reset estimates. Missing windows indicate unavailable data. They do not imply unused capacity. An estimate can change as more requests arrive.
+0. **Your Claude account** (what the Claude app's Settings → Usage shows). The Barista app fetches it
+   in the background at most once every 5 minutes (counting from the last attempt), unless turned off in
+   Settings (preference `claudeAccountLimits`, default on). The only other fetch is the explicit
+   `barista limits refresh` command.
+   - Credential: Claude Code's saved login: on macOS the Keychain generic password with service
+     `Claude Code-credentials`; on Linux and Windows `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`
+     (`BARISTA_CLAUDE_CREDENTIALS` overrides with a JSON file path, for tests). The JSON holds
+     `claudeAiOauth.accessToken` and `claudeAiOauth.expiresAt` (Unix ms). Use the token only while it
+     expires more than 60 seconds from now. Reject empty tokens and tokens containing control
+     characters before making a request. **Never refresh it** (that would rotate Claude Code's login),
+     never write it anywhere, never log it, and never pass it on a command line.
+   - macOS Keychain access: read the item with `/usr/bin/security find-generic-password -s "Claude Code-credentials" -w`,
+     the tool Claude Code uses to save and read it, so the item's access list already allows it and macOS
+     doesn't ask. (Reading it directly made macOS ask for Barista, and ask again after every update, since
+     each build has a new ad-hoc signature.) A background read gives up after 10 seconds rather than wait
+     on a prompt. If the read still fails, the app shows **Allow access** in Usage & Limits; clicking it, or turning
+     the setting on, does one read that may show macOS's prompt. If you deny it (or cancel), Barista
+     remembers and stops trying until you click Allow access or turn the setting off and on. The token is
+     kept in memory until it expires, so the Keychain is read rarely.
+   - Request: `GET https://api.anthropic.com/api/oauth/usage` with `Authorization: Bearer <token>`,
+     `anthropic-beta: oauth-2025-04-20`, `User-Agent: Barista/<version>`, 15-second timeout, no redirects
+     followed, no cookies or caching. `BARISTA_CLAUDE_USAGE_URL` replaces the URL **only when
+     `BARISTA_CLAUDE_CREDENTIALS` is also set** (tests), so nothing can redirect a real login. Rust runs
+     `curl -q` (first argument, so no `.curlrc` applies) with headers on stdin (`-H @-`), and on Windows
+     without a console window. Anything but HTTP 200 with a JSON object fails and keeps the previous result.
+   - Result: written atomically to `claude-account-limits.json` in the data folder as
+     `{"observedAt": "<ISO now>", "usage": <limit and spend fields>}`, and read by `barista usage`, the MCP
+     tool, and the app. Barista keeps the fields used to display each window, its scope, and enabled
+     spending limits. The next successful refresh replaces any full response saved by an older version.
+     Results older than **1 hour** are ignored. Turning the setting off deletes the file.
+   - `barista limits refresh [--json]` fetches once, ignoring the 5-minute spacing. It prints
+     `Claude account limits updated.` and exits 0, or exits 1 with one of: `No Claude Code login found.`,
+     `Claude Code's login has expired. Open Claude Code to renew it.`, `Couldn't reach Anthropic
+     (<detail>).`, `Anthropic replied <HTTP status>.` With `--json` it prints `{"ok": <bool>,
+     "message": "<text>"}`.
+   - Windows come from the response's `limits` array, keeping 0.0.8's ids: `kind` `session` → id
+     `five_hour`, label `Session`, 300 minutes; `weekly_all` → id `seven_day`, label `Weekly`, 10080
+     minutes; `weekly_scoped` → id `seven_day_<display name lowercased, spaces as _>`, label `Weekly ·
+     <display name>` (from `scope.model.display_name`, else `scope.surface`, else `Scoped`), 10080
+     minutes; any other kind → id = kind, label = kind with `_` as spaces, minutes null. `usedPercent` =
+     `percent`, `resetsAt` = `resets_at`. If `limits` is missing, use `five_hour` / `seven_day`
+     (`utilization`, `resets_at`). If `spend.enabled` is true, add id `extra_usage`, label `Extra
+     usage`, `usedPercent` = `spend.percent`, `usedUSD`/`limitUSD` = `amount_minor / 10^exponent` of
+     `spend.used` / `spend.limit`, minutes null; text output shows it as `Extra usage 5% ($12.50 of
+     $250.00)`. Source label: `Claude account`.
+1. **Claude Code's status line.** `barista statusline` is a status line command: Claude Code runs it after
+   each reply and sends `rate_limits` (`five_hour`, `seven_day`, optional `spend_limit`, each with
+   `used_percentage` and `resets_at` in Unix seconds; present only for Pro/Max/Ultra or a gateway spend
+   limit). When `rate_limits` is an object, Barista writes `claude-limits.json` in its data folder,
+   atomically: `{"observedAt": "<ISO now>", "rateLimits": <rate_limits as received>}`. Then it prints one
+   line: `model.display_name`, then `5h N%` and `7d N%` for windows that haven't reset (N rounded to a
+   whole number), joined by ` · `. If the user already had a status line, Barista runs it instead and
+   prints its output (see Installing below).
+2. **The Claude desktop app** keeps `plan-usage-history.json` (macOS `~/Library/Application Support/Claude`,
+   Windows `%APPDATA%\Claude`; `BARISTA_CLAUDE_APP_DIR` overrides the folder): `{"samples": [{"t": <Unix
+   ms>, "u": {"fh": <5-hour %>, "sd": <7-day %>}}]}`. Barista uses the sample with the largest `t`. It has
+   no reset times. This file is undocumented and rarely updated, so a missing or unreadable file, or a
+   newest sample older than **1 hour**, is ignored.
+
+**Claude plan name.** The Claude plan's `plan` comes from the profile Claude Code keeps on this computer,
+with no network request: the `oauthAccount` object in `.claude.json`, in the first comma-separated entry
+of `CLAUDE_CONFIG_DIR` if that is set, else in the home folder. Let `type` be its `organizationType` and
+`tier` its `userRateLimitTier`, else its `organizationRateLimitTier` (missing strings are empty). The
+first match wins: `type` contains `enterprise` → `Enterprise`; `type` contains `team` → `Team`; `tier`
+contains `max_20x` → `Max 20x`; `tier` contains `max_5x` → `Max 5x`; `tier` or `type` contains `max` →
+`Max`; `tier` or `type` contains `pro` → `Pro`; otherwise `plan` is null. It is null whenever the Claude
+plan has no limits to show. Claude Code refreshes this profile when you sign in, so it can lag after you
+switch accounts.
+
+**ChatGPT plan** (Codex and the ChatGPT app share it). Two sources; the one observed most recently wins
+(your account on a tie):
+
+0. **Your ChatGPT account** (what Codex's `/status` shows). The Barista app fetches it in the background
+   at most once every 5 minutes (counting from the last attempt), unless turned off in Settings
+   (preference `codexAccountLimits`, default on). The only other fetch is the explicit
+   `barista limits refresh --agent codex` command.
+   - Credential: Codex's saved login, `auth.json` in `CODEX_HOME` (default `~/.codex`;
+     `BARISTA_CODEX_AUTH` overrides with a JSON file path, for tests): `tokens.access_token` and
+     `tokens.account_id`. No `access_token` (an API-key login, or no file), or one containing a
+     control character, is `No Codex login found.`; an `account_id` containing one is left out. The
+     token is a JWT: if its payload (the second dot-separated part, base64url) is a JSON object with a
+     numeric `exp` (Unix seconds), use the token only while it expires more than 60 seconds from now;
+     a token without a readable `exp` is sent as it is. **Never refresh it** (that would rotate Codex's
+     login), never write it anywhere, never log it, and never pass it on a command line.
+   - Request: `GET https://chatgpt.com/backend-api/wham/usage` with `Authorization: Bearer <token>`,
+     `ChatGPT-Account-Id: <account_id>` (left out when there is none), `User-Agent: Barista/<version>`,
+     `Accept: application/json`, 15-second timeout, no redirects followed, no cookies or caching.
+     `BARISTA_CODEX_USAGE_URL` replaces the URL **only when `BARISTA_CODEX_AUTH` is also set** (tests).
+     Rust runs `curl -q` with headers on stdin, as for Claude. Anything but HTTP 200 with a JSON object
+     fails and keeps the previous result. This endpoint is undocumented, so every field is optional.
+   - Result: written atomically to `codex-account-limits.json` in the data folder as
+     `{"observedAt": "<ISO now>", "usage": {"plan_type": …, "rate_limit": …, "credits": …}}`. Only those
+     three keys of the response are kept (each only if present): the response also carries your email
+     and account IDs, which are never saved. Results older than **1 hour** are ignored. Turning the
+     setting off deletes the file (also when a fetch was under way; the same goes for Claude).
+   - `barista limits refresh --agent codex [--json]` fetches once, ignoring the 5-minute spacing. It
+     prints `ChatGPT account limits updated.` and exits 0, or exits 1 with one of: `No Codex login
+     found.`, `Codex's login has expired. Open Codex to renew it.`, `Couldn't reach ChatGPT
+     (<detail>).`, `ChatGPT replied <HTTP status>.` With `--json` it prints `{"ok": <bool>, "message":
+     "<text>"}`. Without `--agent` (or with `--agent claude`) the command refreshes Claude, as before.
+   - Windows: `rate_limit.primary_window` → id `primary` and `rate_limit.secondary_window` → id
+     `secondary`, each only when it is an object with a numeric `used_percent`. `usedPercent` =
+     `used_percent`; `windowMinutes` = `limit_window_seconds` ÷ 60, rounded (null when missing or 0);
+     `resetsAt` = `reset_at` (Unix seconds); the label comes from the window length. `plan` =
+     `plan_type`. `credits`, when it is an object, gives `balance` and `unlimited` as below. Source
+     label: `ChatGPT account`.
+1. **Codex's logs.** While reading Codex logs, a `token_count` event whose `payload.rate_limits` has a
+   non-null `primary` or `secondary` replaces the latest limits if its timestamp is newer:
+   `primary`/`secondary` each `{used_percent, window_minutes, resets_at}`, plus `plan_type` and `credits`
+   (`{balance, unlimited, has_credits}`). This is read even from events skipped as duplicate token
+   counts. Implementations cache it with the rest of the usage cache. Source label: `Codex`. These are
+   as old as your last Codex turn.
+
+**Cursor**: not available on this computer; reported with `available: false`.
+
+A window whose `resetsAt` has passed is reported with `usedPercent: 0` and `reset: true`. Labels come
+from the window length: 300 minutes → `5-hour`, 10080 → `Weekly`, otherwise `N-hour` (whole hours under a
+day) or `N-day`. Claude's `five_hour` is 300 minutes and `seven_day` 10080; the desktop app's `fh` and
+`sd` likewise.
 
 ### Pace
 
@@ -299,7 +418,7 @@ JSON (keys sorted, like every Barista reply):
 - `cacheWriteTokens` = 5-minute + 1-hour writes. `totalTokens` = input + output + cache read + cache write.
 - `estimatedCost` is `null` when the entry has tokens and none of them are priced, and for Cursor;
   otherwise the priced part's cost rounded to 6 decimals. Period `estimatedCost` sums the agents' non-null
-  costs. Claude and Codex report active seconds from merged activity intervals across projects. Their `turns` field stays zero. Legacy Cursor records lack token counts.
+  costs. `turns`/`activeSeconds` are 0 for Claude and Codex; token fields are 0 for Cursor.
 - Human output shows tokens as `950`, `12.4K`, `3.1M`, `1.2B`, and cost as `~$9.87` (`<$0.01` when
   positive but under a cent, `no price` when nothing is priced).
 
@@ -354,9 +473,43 @@ with `textContent`, never as HTML.
 
 ### In Barista's window
 
-The Mac workspace uses native tables, charts and inspectors. Select a date, project, agent or model to narrow a report. Sharing uses a separate projection of the selected rows. Project labels are anonymous by default. Including names never includes full folder paths. HTML, CSV, PDF and image exports exclude prompt texts, other periods, account data and session details.
+The same page (with the placeholder left as `null`) is Barista's **Projects** and **History** views: on a
+Mac, tabs of the Usage & Limits window (a `WKWebView`; Overview is native); on Windows, the usage window
+opened from the panel's **Projects & history** button, the panel's 7-day chart, or the tray menu (WebView2).
+Linux, and Windows without WebView2, open the file in the browser instead. In the window:
 
-The Windows WebView2 dashboard and the Linux browser dashboard reuse the HTML template. Period, metric and table filters apply to the current view. The browser receives opaque project identifiers and cannot open folders. The loopback listener accepts a single initial navigation, then checks the host, origin and a private page header for refresh requests. Refreshes end after inactivity, a new launch or an hour. To share, use the export actions in the page. Keep the private file written by `barista report` on your own computer.
+- The page detects its host (`window.webkit.messageHandlers.barista` on a Mac, `window.chrome.webview`
+  on Windows), hides the browser-only header (Mac) or turns it into tabs, period, and Export (Windows),
+  and posts `{"cmd": "ready"}`. Barista then sends messages to `window.barista.receive` (Mac:
+  `evaluateJavaScript`; Windows: `PostWebMessageAsJson`):
+  `{"type": "data", "report": <report JSON, all four periods>, "period": "<id>"}` (again whenever the
+  numbers change: at most once a minute while the window is open), `{"type": "period", "id"}`,
+  `{"type": "view", "id": "projects"|"history"}`, `{"type": "exporting", "on": bool}` (show every
+  section on a solid background, for an image or PDF), `{"type": "export-csv"}`, `{"type": "copied"}`, and
+  `{"type": "saved", "text"}`. A redraw keeps the period, selected day, measure, open rows, and scroll.
+- The page sends `{"cmd": "period"|"view", "id"}`, `{"cmd": "copy", "text"}` (right-click on a number,
+  name, or folder; at most 10,000 characters), `{"cmd": "open-folder", "path"}` (Barista opens it only if
+  the current report lists that project folder and it exists), and `{"cmd": "export", "format":
+  "csv", "filename", "text"}` or `{"cmd": "export", "format": "html"|"pdf"|"browser", "period"}`
+  (Windows; on a Mac the toolbar's Export menu does these).
+- The page loads once from a string; Barista cancels every other navigation and new window, and only
+  accepts messages from that page (`about:blank`).
+
+**Projects** shows the totals, time (or tokens, or cost) per project, and the project table; **History**
+shows the totals, active time per day, time per project, and the agent table. **Selecting a day** in the
+chart shows only that day in the totals, the per-project bars, and the table (each project's day entry;
+sessions and requests aren't kept per day, so they show `—`); select it again, press Escape, or use
+**Show the whole period** to go back.
+
+**CSV** (built by the page, so every platform matches): one row per project for the period or day showing,
+columns `Project, Folder, Period, Active minutes, Sessions, Requests, Cursor turns, Tokens, Estimated cost
+(USD)`, CRLF line ends, fields quoted when they hold `"`, `,`, or a line break, and a `'` put before any
+field starting with `=`, `+`, `-`, `@`, tab, or carriage return so spreadsheets don't run it. The file is
+named `barista-usage-<period or day>-<YYYY-MM-DD>.csv`. In a browser the page offers **Download CSV**.
+
+**Exports:** web page (the standalone report, as `barista report` writes it), CSV, PDF (the whole
+report; on Windows through WebView2's printing, light colors), and on a Mac also an image (the PDF drawn at
+2×) and **Share** (the web page).
 
 ## Weekly summary
 

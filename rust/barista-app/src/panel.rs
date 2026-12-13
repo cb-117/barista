@@ -28,10 +28,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const PAGE: &str = include_str!("../assets/panel.html");
 /// Logical size; scaled by the monitor's DPI. The height follows the page's content (it reports it),
 /// within these bounds.
-const WIDTH: f64 = 360.0;
+const WIDTH: f64 = 340.0;
 const HEIGHT: f64 = 560.0;
 const MIN_HEIGHT: f64 = 240.0;
-const MAX_HEIGHT: f64 = 600.0;
+const MAX_HEIGHT: f64 = 660.0;
 /// A tray click right after the panel hid itself (the click took focus away) means "close", not
 /// "open again".
 const REOPEN_GRACE: Duration = Duration::from_millis(400);
@@ -89,12 +89,8 @@ const PAGE_COMMANDS: [&str; 14] = [
     "start",
 ];
 /// Commands with an argument: `start:900`, `cancel:<id>`, `toggle:display`, and so on.
-const PAGE_COMMAND_PREFIXES: [&str; 16] = [
-    "mcp-connect:",
-    "mcp-disconnect:",
-    "policy:",
-    "chatgpt:",
-    "hours:",
+const PAGE_COMMAND_PREFIXES: [&str; 12] = [
+    "schedule:",
     "start:",
     "add:",
     "cancel:",

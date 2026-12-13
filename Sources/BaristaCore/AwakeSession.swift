@@ -66,6 +66,12 @@ public final class AwakeSession: ObservableObject {
 
     public var isActive: Bool { !sessions.isEmpty }
     public var manualSession: CoffeeLease? { sessions.first { $0.source == .manual } }
+    private static let maximumDuration: TimeInterval = 86400
+
+    public func canAddTime(_ seconds: TimeInterval) -> Bool {
+        guard let expiry = manualSession?.expiresAt, expiry > currentDate else { return false }
+        return seconds > 0 && expiry.timeIntervalSince(currentDate) + seconds <= Self.maximumDuration
+    }
     public var isIndefinite: Bool { isActive && sessions.contains { $0.expiresAt == nil } }
     public var endDate: Date? { isIndefinite ? nil : sessions.compactMap(\.expiresAt).max() }
     public var remaining: TimeInterval { max(0, endDate?.timeIntervalSince(currentDate) ?? 0) }
@@ -198,8 +204,10 @@ public final class AwakeSession: ObservableObject {
     }
     public func addTime(_ seconds: TimeInterval) {
         guard let id = manualSession?.id else { return }
-        do { try extend(id: id, seconds: seconds) }
-        catch { self.error = error.localizedDescription }
+        do {
+            try extend(id: id, seconds: seconds)
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
     public func extend(id: String, seconds: TimeInterval) throws {
         refresh()
@@ -208,7 +216,7 @@ public final class AwakeSession: ObservableObject {
             throw CoffeeError.message("Session has ended or has no timer.")
         }
         let candidate = expiry.addingTimeInterval(seconds)
-        guard candidate.timeIntervalSince(clock) <= 86400 else { throw CoffeeError.message("A session can have at most 24 hours remaining.") }
+        guard candidate.timeIntervalSince(clock) <= Self.maximumDuration else { throw CoffeeError.message("A session can have at most 24 hours remaining.") }
         sessions[index].expiresAt = sessions[index].hardDeadline.map { min($0, candidate) } ?? candidate
     }
     /// Pushes a live session's expiry to `seconds` from now, within its hard cap. For app-owned
@@ -306,7 +314,7 @@ public final class AwakeSession: ObservableObject {
     }
 
     private func validateDuration(_ duration: TimeInterval) throws {
-        guard duration.isFinite, duration > 0, duration <= 86400 else { throw CoffeeError.message("Duration must be greater than zero and at most 86,400 seconds (24 hours).") }
+        guard duration.isFinite, duration > 0, duration <= Self.maximumDuration else { throw CoffeeError.message("Duration must be greater than zero and at most 86,400 seconds (24 hours).") }
     }
     private func requiredID(_ id: String?) throws -> String {
         guard let id, UUID(uuidString: id) != nil else { throw CoffeeError.message("Provide the session ID returned by acquire.") }

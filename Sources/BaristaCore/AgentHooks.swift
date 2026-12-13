@@ -9,9 +9,6 @@ import Foundation
 public enum HookAgent: String, CaseIterable, Sendable {
     case claude, codex, cursor, copilot, grok
 
-    /// Retain the old identifier for historical records and explicit hook removal.
-    public static let supported: [HookAgent] = [.claude, .codex, .copilot, .grok]
-
     public var displayName: String {
         switch self {
         case .claude: "Claude Code"
@@ -30,10 +27,10 @@ public enum HookAgent: String, CaseIterable, Sendable {
         case .cursor: return home.appendingPathComponent(".cursor/hooks.json")
         // Both load every *.json in their hooks folder, so Barista keeps its own file there.
         case .copilot:
-            let base = ProcessInfo.processInfo.environment["COPILOT_HOME"].map(URL.init(fileURLWithPath:)) ?? home.appendingPathComponent(".copilot")
+            let base = ProcessInfo.processInfo.environment["COPILOT_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".copilot")
             return base.appendingPathComponent("hooks/barista.json")
         case .grok:
-            let base = ProcessInfo.processInfo.environment["GROK_HOME"].map(URL.init(fileURLWithPath:)) ?? home.appendingPathComponent(".grok")
+            let base = ProcessInfo.processInfo.environment["GROK_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".grok")
             return base.appendingPathComponent("hooks/barista.json")
         }
     }
@@ -95,7 +92,8 @@ public enum AgentHooks {
     public static func command(cliPath: String, agent: HookAgent = .claude, event: String? = nil) -> String {
         let base = "'" + cliPath.replacingOccurrences(of: "'", with: "'\\''") + "' " + agent.hookArguments
         // Copilot's payload doesn't say which event fired, so its command does.
-        return agent == .copilot ? base + " --event " + (event ?? "") : base
+        guard agent == .copilot, let event else { return base }
+        return base + " --event " + event
     }
     /// True only for the exact shapes `command(cliPath:agent:)` generates (or a bare `…/barista hook`),
     /// so unrelated user hooks that merely end in "barista hook" are never touched. A leading `& `
@@ -103,7 +101,8 @@ public enum AgentHooks {
     static func isOurs(_ command: String) -> Bool {
         var command = command.hasPrefix("& ") ? String(command.dropFirst(2)) : command
         if let range = command.range(of: " --event ", options: .backwards),
-           command[range.upperBound...].allSatisfy({ $0.isLetter }) { command = String(command[..<range.lowerBound]) }
+           command[..<range.lowerBound].hasSuffix(" hook --agent copilot"),
+           HookAgent.copilot.events.contains(String(command[range.upperBound...])) { command = String(command[..<range.lowerBound]) }
         guard let suffix = HookAgent.allCases.map({ " " + $0.hookArguments }).first(where: command.hasSuffix) else { return false }
         return isBarista(String(command.dropLast(suffix.count)))
     }
@@ -233,7 +232,6 @@ public enum AgentHooks {
             let result = try change(try parse(original, path: url.path))
             if case .keep = result { return }
             guard (try? Data(contentsOf: url)) == original else { continue }
-            if original != nil { try ConfigurationBackup.save(url) }
             switch result {
             case .keep: return
             case .delete: try FileManager.default.removeItem(at: url)

@@ -19,8 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let runtime = AppRuntime()
     private var item: NSStatusItem?
     private let popover = NSPopover()
-    /// Dashboard, usage, and settings: one window.
-    private lazy var mainWindow = MainWindowController(runtime: runtime)
+    private lazy var usageWindow = UsageWindowController(runtime: runtime)
     private var observation: AnyCancellable?
     private var wakeObserver: NSObjectProtocol?
 
@@ -36,11 +35,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(withTitle: "File", action: nil, keyEquivalent: "").submenu = fileMenu
         NSApp.mainMenu = mainMenu
 
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked)
-        item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         let controller = NSHostingController(rootView: CoffeePopover(runtime: runtime))
         controller.sizingOptions = [.preferredContentSize]
         popover.contentViewController = controller
@@ -50,21 +49,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         runtime.onShowPanel = { [weak self] in self?.showPanel() }
         runtime.onShowUsage = { [weak self] tab in
             self?.popover.performClose(nil)
-            self?.mainWindow.show(tab: tab)
-        }
-        runtime.onShowDashboard = { [weak self] in
-            self?.popover.performClose(nil)
-            self?.mainWindow.show(page: .dashboard)
+            self?.usageWindow.show(tab: tab)
         }
         runtime.onShowSettings = { [weak self] in
             self?.popover.performClose(nil)
-            self?.mainWindow.show(page: .general)
+            self?.usageWindow.show(tab: .settings)
         }
         observation = runtime.session.objectWillChange.sink { [weak self] _ in
-            Task { @MainActor in
-                self?.updateStatus()
-                self?.runtime.publishWidgetSnapshot()
-            }
+            Task { @MainActor in self?.updateStatus() }
         }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -77,11 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // `--usage overview|projects|history` opens Usage & Limits on that tab (handy for screenshots and support).
         if let index = CommandLine.arguments.firstIndex(of: "--usage"), index + 1 < CommandLine.arguments.count,
            let tab = UsageTab.allCases.first(where: { $0.title.lowercased() == CommandLine.arguments[index + 1] }) {
-            DispatchQueue.main.async { [weak self] in self?.mainWindow.show(tab: tab) }
+            DispatchQueue.main.async { [weak self] in self?.usageWindow.show(tab: tab) }
         }
-        if CommandLine.arguments.contains("--dashboard") {
-            DispatchQueue.main.async { [weak self] in self?.mainWindow.show(page: .dashboard) }
-        } else if !CommandLine.arguments.contains("--background") && !launchedAsLoginItem {
+        if !CommandLine.arguments.contains("--background") && !launchedAsLoginItem {
             DispatchQueue.main.async { [weak self] in self?.showPanel() }
         }
     }
@@ -91,51 +81,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               event.eventID == AEEventID(kAEOpenApplication) else { return false }
         return event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
     }
-    /// barista://start?minutes=N (0 or absent = until stopped), barista://stop, barista://panel, barista://usage, barista://settings, barista://dashboard.
-    /// Widgets and notifications use these; the app does the work, so every power assertion stays here.
-    func application(_ application: NSApplication, open urls: [URL]) {
-        for link in urls.compactMap(BaristaLink.init) {
-            switch link {
-            case .start(let seconds): runtime.session.start(duration: seconds)
-            case .stop: runtime.session.stopManual()
-            case .usage: runtime.onShowUsage?(.overview)
-            case .panel: showPanel()
-            case .settings: mainWindow.show(page: .general)
-            case .dashboard: mainWindow.show(page: .dashboard)
-            }
-        }
-    }
     func applicationWillTerminate(_ notification: Notification) { runtime.shutdown() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    /// Opening Barista again (Finder, Spotlight, Launchpad, or the Dock icon) opens the full app.
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        popover.performClose(nil)
-        mainWindow.show(page: .dashboard)
-        return true
-    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showPanel(); return true }
 
     /// What the status item last showed, so unchanged updates skip rebuilding the image and text.
     private var shownStatus: [String]?
     private func updateStatus() {
         guard let button = item?.button else { return }
         let active = runtime.session.isActive
-        let agents = runtime.session.sessions.filter { $0.source == .agent }.count
-        let peak = runtime.usage?.limits.flatMap(\.windows).map(\.usedPercent).max()
-        let percent = peak.map { "\($0 >= 95 ? "! " : "")\(Int($0.rounded()))%" }
-        let clock = active ? runtime.session.menuBarCountdown : nil
-        let count = agents > 0 ? "\(agents) AI" : nil
-        let details: [String?] = switch runtime.menuDetail {
-        case "agents": [count]
-        case "capacity": [percent]
-        case "combined": [runtime.session.manualSession == nil ? nil : clock, count, percent]
-        default: [clock]
-        }
-        let title = runtime.showCountdown ? details.compactMap { $0 }.map { " " + $0 }.joined() : ""
+        let title = active && runtime.showCountdown ? " \(runtime.session.menuBarCountdown)" : ""
         let tip: String
-        if runtime.privacyMode {
-            tip = active ? "Barista · Awake" : "Barista · Resting"
-        } else if runtime.clickToToggle {
-            let state = runtime.session.manualSession != nil ? "Awake · Click to stop your timer" : "Click to keep your Mac awake"
+        if runtime.clickToToggle {
+            let state = runtime.session.manualSession != nil ? "Awake · Click to let your Mac sleep" : "Click to keep your Mac awake"
             let others = runtime.session.sessions.filter { $0.source != .manual }.map(\.title)
             tip = ([state] + others).joined(separator: " · ") + "\nOption-click for the panel. Right-click for timers."
         } else {
@@ -147,10 +105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard status != shownStatus else { return }
         let wasActive = shownStatus.map { $0[0] == "1" }
         shownStatus = status
-        // Animate state changes, including leases started through hooks.
+        // One-click mode pours the coffee in (or drains it) instead of swapping the cup.
         // Other updates (title, tooltip, session count) leave a pour in progress alone.
         if wasActive != active {
-            if wasActive != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if wasActive != nil, runtime.clickToToggle, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 animateCup(to: active ? 1 : 0)
             } else {
                 setCupLevel(active ? 1 : 0)
@@ -158,10 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if cupTimer == nil, cupLevel != (active ? 1 : 0) {
             setCupLevel(active ? 1 : 0)
         }
-        // A fixed square keeps the cup (and every icon to its left) from shifting; only the optional
-        // countdown widens it.
-        item?.length = title.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
-        button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+        button.imagePosition = .imageLeading
         button.title = title
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         button.toolTip = tip
@@ -203,165 +158,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer, forMode: .common)
         cupTimer = timer
     }
-    /// Watches a press on the cup: released within `holdDelay` is a click, still down after it is a hold.
-    /// Polls the mouse button instead of waiting for mouse-up, which the menu bar doesn't always deliver.
-    private var pressTimer: Timer?
-    private static let holdDelay: TimeInterval = 0.4
-
-    /// Click: the panel (or, in one-click mode, keep awake on and off). Press and hold, or Option-click:
-    /// the other one. Right-click or Control-click: quick timers.
     @objc private func statusItemClicked() {
-        // VoiceOver and other accessibility clicks arrive without a mouse event: treat them as a click.
-        guard let event = NSApp.currentEvent, [.leftMouseDown, .rightMouseDown].contains(event.type) else { return runPrimary() }
-        if event.type == .rightMouseDown || event.modifierFlags.contains(.control) { showQuickMenu(); return }
-        if event.modifierFlags.contains(.option) { runAlternate(); return }
-        pressTimer?.invalidate()
-        let began = Date()
-        let timer = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let down = NSEvent.pressedMouseButtons & 1 == 1
-                if !down {
-                    self.pressTimer?.invalidate()
-                    self.runPrimary()
-                } else if Date().timeIntervalSince(began) >= Self.holdDelay {
-                    self.pressTimer?.invalidate()
-                    self.runAlternate()
-                }
-            }
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true { showQuickMenu(); return }
+        let option = event?.modifierFlags.contains(.option) == true
+        // In one-click mode a plain click toggles and Option-click opens the panel; otherwise the reverse.
+        if option != runtime.clickToToggle {
+            if runtime.clickToToggle {
+                popover.performClose(nil)
+                // Couldn't start (battery protection, say): open the panel so the reason shows.
+                if !runtime.quickToggle() { showPanel() }
+            } else { runtime.toggleManual() }
+            return
         }
-        RunLoop.main.add(timer, forMode: .common)
-        pressTimer = timer
+        if popover.isShown { popover.performClose(nil) }
+        else { showPanel() }
     }
-    private func runPrimary() {
-        if runtime.clickToToggle {
-            popover.performClose(nil)
-            // Couldn't start (battery protection, say): open the panel so the reason shows.
-            if !runtime.quickToggle() { showPanel() }
-        } else {
-            togglePanel()
-        }
-    }
-    private func runAlternate() {
-        if runtime.clickToToggle { togglePanel() } else { runtime.toggleManual() }
-    }
-    private func togglePanel() {
-        if popover.isShown { popover.performClose(nil) } else { showPanel() }
-    }
-    /// The right-click menu: what's keeping the Mac awake, one-click timers, then windows.
-    /// Each item says what it does; headers and symbols group them like system menus.
     private func showQuickMenu() {
         guard let item, let button = item.button else { return }
         popover.performClose(nil)
         let session = runtime.session
+        session.refresh()
         let menu = NSMenu()
         menu.autoenablesItems = false
-
-        if let manual = session.manualSession {
-            menu.addItem(header(manual.expiresAt == nil ? "Your timer · Until you stop it" : "Your timer · \(session.menuBarCountdown) left"))
-            if manual.expiresAt != nil {
-                menu.addItem(action("Add 15 Minutes", symbol: "plus.circle") { session.addTime(900) })
-                menu.addItem(action("Add 1 Hour", symbol: "plus.circle") { session.addTime(3600) })
+        func addHeading(_ title: String) {
+            let heading = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            heading.isEnabled = false
+            menu.addItem(heading)
+        }
+        let tasks = session.sessions.filter { $0.source != .manual }
+        if !tasks.isEmpty {
+            addHeading("Keeping your Mac awake")
+            for lease in tasks {
+                let item = NSMenuItem(title: lease.title, action: nil, keyEquivalent: "")
+                let submenu = NSMenu()
+                submenu.addItem(action("Stop keeping awake") { session.cancel(id: lease.id) })
+                item.submenu = submenu
+                menu.addItem(item)
             }
-            menu.addItem(action("Stop Your Timer", symbol: "stop.circle") { session.stopManual() })
+            menu.addItem(.separator())
+        }
+        if let manual = session.manualSession {
+            let remaining = manual.expiresAt.map { _ in "\(session.menuBarCountdown) left" } ?? "Until stopped"
+            addHeading("Your timer · \(remaining)")
+            if manual.expiresAt != nil {
+                for (title, seconds) in [("Add 15 minutes", 900.0), ("Add 1 hour", 3600.0)] {
+                    let item = action(title) { session.addTime(seconds) }
+                    item.isEnabled = session.canAddTime(seconds)
+                    menu.addItem(item)
+                }
+            }
+            menu.addItem(action("Stop") { session.stopManual() })
         } else {
-            menu.addItem(header("Keep your Mac awake for"))
-            let timers: [(String, TimeInterval?, String)] = [("15 Minutes", 900, "1"), ("1 Hour", 3600, "2"), ("4 Hours", 14400, "3"), ("Until You Stop It", nil, "0")]
-            for (title, seconds, key) in timers {
-                let timer = action(title, key: key, symbol: seconds == nil ? "infinity" : "timer") { [weak self] in self?.runtime.startManual(seconds: seconds) }
+            addHeading("Keep awake for")
+            for (duration, key) in zip(BrewDuration.quick, ["1", "2", "3", "0"]) {
+                let timer = action(duration.accessibilityName, key: key) { [weak self] in
+                    self?.runtime.startManual(seconds: duration.quickSeconds)
+                }
                 timer.keyEquivalentModifierMask = []
                 timer.isEnabled = !session.batteryBlocked
                 menu.addItem(timer)
             }
-            if session.batteryBlocked {
-                menu.addItem(note("Battery protection is on. Connect power to start."))
-            }
-        }
-
-        let tasks = session.sessions.filter { $0.source != .manual }
-        if !tasks.isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(header("Also keeping your Mac awake"))
-            for lease in tasks {
-                let row = NSMenuItem(title: runtime.privacyMode ? "Private task" : lease.title, action: nil, keyEquivalent: "")
-                if !runtime.privacyMode, let vendor = VendorLogo.forSession(lease.title),
-                   let image = VendorLogo.image(vendor, dark: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)?.copy() as? NSImage {
-                    image.size = NSSize(width: 16, height: 16)
-                    row.image = image
-                } else {
-                    row.image = NSImage(systemSymbolName: Self.symbol(for: lease), accessibilityDescription: nil)
-                }
-                let submenu = NSMenu()
-                submenu.addItem(note(runtime.privacyMode ? "Task active" : Self.describe(lease)))
-                submenu.addItem(action("Let Mac Sleep (work keeps running)", symbol: "moon") { session.cancel(id: lease.id) })
-                row.submenu = submenu
-                menu.addItem(row)
-            }
-        }
-        if session.sessions.count > 1 || (session.isActive && session.manualSession == nil) {
-            menu.addItem(action("Stop Keeping Awake for Everything", symbol: "stop.circle.fill") { session.stop() })
+            if session.batteryBlocked { addHeading("Battery protection is on. Connect power or charge above \(session.batteryThreshold)%.") }
         }
         if runtime.schedulePausedUntil != nil {
-            menu.addItem(action("Resume Scheduled Hours", symbol: "calendar.badge.clock") { [weak self] in self?.runtime.resumeSchedule() })
+            menu.addItem(action("Resume scheduled hours") { [weak self] in self?.runtime.resumeSchedule() })
         }
-
+        if session.sessions.count > 1 || (session.isActive && session.manualSession == nil) {
+            menu.addItem(action("Stop all") { session.stop() })
+        }
         menu.addItem(.separator())
-        menu.addItem(action("Open Panel", symbol: "cup.and.saucer") { [weak self] in self?.showPanel() })
-        menu.addItem(action("Open Barista…", key: "d", symbol: "square.grid.2x2") { [weak self] in self?.mainWindow.show(page: .dashboard) })
-        menu.addItem(action("Usage & Limits…", key: "u", symbol: "chart.bar") { [weak self] in self?.mainWindow.show(page: .limits) })
-        menu.addItem(action("Projects & History…", key: "h", symbol: "clock.arrow.circlepath") { [weak self] in self?.mainWindow.show(page: .projects) })
-        menu.addItem(action("Settings…", key: ",", symbol: "gearshape") { [weak self] in self?.mainWindow.show(page: .general) })
-        menu.addItem(.separator())
+        menu.addItem(action("Dashboard & Usage…") { [weak self] in self?.usageWindow.show(tab: .overview) })
+        menu.addItem(action("Projects & History…") { [weak self] in self?.usageWindow.show(tab: .projects) })
+        menu.addItem(action("Settings…", key: ",") { [weak self] in self?.usageWindow.show(tab: .settings) })
         let support = NSMenuItem(title: "Support Barista", action: nil, keyEquivalent: "")
-        support.image = NSImage(systemSymbolName: "heart", accessibilityDescription: nil)
         support.submenu = NSMenu()
-        support.submenu?.addItem(action("Star on GitHub", symbol: "star") { NSWorkspace.shared.open(BaristaVersion.repoPage) })
-        support.submenu?.addItem(action("Buy Me a Coffee", symbol: "cup.and.saucer") { NSWorkspace.shared.open(BaristaVersion.supportPage) })
+        support.submenu?.addItem(action("Star on GitHub") { NSWorkspace.shared.open(BaristaVersion.repoPage) })
+        support.submenu?.addItem(action("Buy Me a Coffee") { NSWorkspace.shared.open(BaristaVersion.supportPage) })
         menu.addItem(support)
-        menu.addItem(action("Quit Barista", key: "q", symbol: "power") { NSApp.terminate(nil) })
+        menu.addItem(action("Quit Barista", key: "q") { NSApp.terminate(nil) })
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
     }
-    private func action(_ title: String, key: String = "", symbol: String? = nil, _ handler: @escaping @MainActor () -> Void) -> NSMenuItem {
+    private func action(_ title: String, key: String = "", _ handler: @escaping @MainActor () -> Void) -> NSMenuItem {
         let item = ClosureMenuItem(title: title, keyEquivalent: key, handler: handler)
-        if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
         return item
-    }
-    /// A section header: the system style on macOS 14, a disabled item before that.
-    private func header(_ title: String) -> NSMenuItem {
-        if #available(macOS 14.0, *) { return .sectionHeader(title: title) }
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        return item
-    }
-    private func note(_ text: String) -> NSMenuItem {
-        let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        return item
-    }
-    private static func symbol(for lease: CoffeeLease) -> String {
-        if lease.isScheduled { return "calendar" }
-        switch lease.source {
-        case .agent: return "sparkles"
-        case .command: return "terminal"
-        case .application: return "app.badge.checkmark"
-        case .manual: return "timer"
-        }
-    }
-    /// One line on what this task is and how it ends.
-    private static func describe(_ lease: CoffeeLease) -> String {
-        let kind: String
-        if lease.isScheduled { kind = "Scheduled hours" }
-        else {
-            switch lease.source {
-            case .agent: kind = "An agent is working"
-            case .command: kind = "A command is running"
-            case .application: kind = "Watching an app"
-            case .manual: kind = "Your timer"
-            }
-        }
-        if let progress = lease.progress { return "\(kind) · \(Int((progress * 100).rounded()))%" }
-        if let message = lease.message, !message.isEmpty { return "\(kind) · \(message)" }
-        return kind
     }
     private func showPanel() {
         guard let button = item?.button else { return }
@@ -371,4 +251,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
+}
+
+/// The menu-bar cup at any fill level. Deliberately not on the main actor: AppKit may run an image's
+/// drawing handler on whatever thread renders it, and a main-actor closure there would trap.
+enum CupIcon {
+    /// Where the saucer stops and where the cup's rim is, as fractions of the symbol's height from the bottom.
+    private static let saucerTop: CGFloat = 0.48, rimTop: CGFloat = 0.95
+    /// The first part of the fill fades in the saucer and the bottom of the cup; the rest raises the coffee to the rim.
+    private static let pourPhase: CGFloat = 0.25
+    /// The full cup below a rising line and the empty one above it. Draining runs the same frames backwards.
+    static func image(level: CGFloat) -> NSImage? {
+        guard let empty = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: "Barista"),
+              let full = NSImage(systemSymbolName: "cup.and.saucer.fill", accessibilityDescription: "Barista") else { return nil }
+        if level <= 0 || level >= 1 {
+            let image = level >= 1 ? full : empty
+            image.isTemplate = true
+            return image
+        }
+        let image = NSImage(size: empty.size, flipped: false) { rect in
+            func draw(_ symbol: NSImage, from bottom: CGFloat, to top: CGFloat, alpha: CGFloat = 1) {
+                guard top > bottom, alpha > 0 else { return }
+                NSGraphicsContext.saveGraphicsState()
+                NSRect(x: rect.minX, y: bottom, width: rect.width, height: top - bottom).clip()
+                symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: alpha)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            let saucer = rect.minY + rect.height * saucerTop
+            if level < pourPhase {
+                let pour = level / pourPhase
+                draw(full, from: rect.minY, to: saucer, alpha: pour)
+                draw(empty, from: rect.minY, to: saucer, alpha: 1 - pour)
+                draw(empty, from: saucer, to: rect.maxY)
+            } else {
+                let rise = (level - pourPhase) / (1 - pourPhase)
+                let line = saucer + (rect.minY + rect.height * rimTop - saucer) * rise
+                draw(full, from: rect.minY, to: line)
+                draw(empty, from: line, to: rect.maxY)
+            }
+            return true
+        }
+        image.alignmentRect = empty.alignmentRect
+        image.isTemplate = true
+        image.accessibilityDescription = "Barista"
+        return image
+    }
+}
+
+@MainActor
+final class ClosureMenuItem: NSMenuItem {
+    private let handler: @MainActor () -> Void
+    init(title: String, keyEquivalent: String, handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: keyEquivalent)
+        target = self
+    }
+    required init(coder: NSCoder) { fatalError("Not used") }
+    @objc private func run() { handler() }
 }

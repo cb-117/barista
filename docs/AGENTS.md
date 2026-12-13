@@ -4,15 +4,13 @@ Barista exposes independent, expiring awake sessions to local agents. Prefer **c
 
 ## Quick setup
 
-Download the app from the [latest release](https://github.com/cb-117/barista/releases/latest). For a command that only needs to keep the computer awake while it runs, use the bundled CLI without connecting any agents.
+Not installed yet? With the user’s OK, run:
 
 ```sh
-/Applications/Barista.app/Contents/Helpers/barista run --name "Build" -- make
+curl -fsSL https://baristatime.app/install.sh | sh
 ```
 
-On Mac, open **Agents** to connect Claude Code, Codex, GitHub Copilot CLI or Grok Build individually. Review prompt saving first. Each connected hook saves user submissions locally by default. In **Prompts > Save prompts**, turn off any source to exclude it. MCP access to prompt text is a separate permission and starts off.
-
-The optional installer scripts run `barista setup`, which connects supported agents it finds. Ask before installing or changing hook settings. Review new Codex hooks with `/hooks`. See the [setup summary](https://baristatime.app/llms.txt) for platform differences.
+It installs the latest release to Applications (checked against the release’s SHA-256), connects Claude Code and Codex if they’re set up for this user, and starts Barista. Already installed: run `barista setup` (the CLI is `/Applications/Barista.app/Contents/Helpers/barista`). Codex then needs one manual step from the user: type `/hooks` in Codex and trust Barista’s hooks. A summary for agents is at https://baristatime.app/llms.txt.
 
 ## Windows and Linux
 
@@ -26,7 +24,7 @@ The Windows and Linux builds (see the README) speak the same protocol with the s
 
 ## Claude Code hooks (recommended)
 
-In the app choose **Agents → Claude Code → Connect**, or run `barista hooks install` (or `barista setup`). Use `hooks status` (reports *Needs repair* if any event is missing or points at another copy) or `hooks uninstall` to check or remove it, and `--settings PATH` to target a different settings file. Barista adds one `barista hook` command to each of these events in `~/.claude/settings.json`. Other hooks and settings are preserved, and the previous file is saved as `settings.json.barista-backup`.
+In the app choose **Settings → Agents → Claude Code → Connect**, or run `barista hooks install` (or `barista setup`). Use `hooks status` (reports *Needs repair* if any event is missing or points at another copy) or `hooks uninstall` to check or remove it, and `--settings PATH` to target a different settings file. Barista adds one `barista hook` command to each of these events in `~/.claude/settings.json`. Other hooks and settings are preserved, and the previous file is saved as `settings.json.barista-backup`.
 
 | Event | Effect |
 | --- | --- |
@@ -41,7 +39,7 @@ Each conversation (`session_id`) gets its own lease, tied to the Claude Code pro
 
 ## Codex hooks (ChatGPT and the Codex CLI)
 
-In the app choose **Agents → ChatGPT Codex → Connect**, or run `barista hooks install --agent codex`. This writes the same five events to `~/.codex/hooks.json` with the command `barista hook --agent codex`. Each entry has a `statusMessage`, which Codex shows while the hook runs and uses to title it in its review list (otherwise it shows just “Hook 1”…“Hook 5”): `UserPromptSubmit` “Barista: keep this computer awake while Codex works”, `PreToolUse` “Barista: keep the computer awake during this tool call”, `PostToolUse` “Barista: renew the awake session after this tool call”, `Stop` “Barista: let the computer sleep now that Codex is done”, `SessionEnd` “Barista: end this conversation’s awake session”. When Barista creates the file it also sets the top-level `description` to “Barista keeps this computer awake while Codex works, then lets it sleep. https://github.com/cb-117/barista”, and removes exactly that description when disconnecting. Hooks written by 0.0.7 (without these messages) still count as connected; reconnecting or `barista setup` adds the labels, after which Codex asks you to review them once (10-second timeout; 3 seconds for `SessionEnd`, Codex’s maximum).
+In the app choose **Settings → Agents → ChatGPT Codex → Connect**, or run `barista hooks install --agent codex`. This writes the same five events to `~/.codex/hooks.json` with the command `barista hook --agent codex`. Each entry has a `statusMessage`, which Codex shows while the hook runs and uses to title it in its review list (otherwise it shows just “Hook 1”…“Hook 5”): `UserPromptSubmit` “Barista: keep this computer awake while Codex works”, `PreToolUse` “Barista: keep the computer awake during this tool call”, `PostToolUse` “Barista: renew the awake session after this tool call”, `Stop` “Barista: let the computer sleep now that Codex is done”, `SessionEnd` “Barista: end this conversation’s awake session”. When Barista creates the file it also sets the top-level `description` to “Barista keeps this computer awake while Codex works, then lets it sleep. https://github.com/cb-117/barista”, and removes exactly that description when disconnecting. Hooks written by 0.0.7 (without these messages) still count as connected; reconnecting or `barista setup` adds the labels, after which Codex asks you to review them once (10-second timeout; 3 seconds for `SessionEnd`, Codex’s maximum).
 
 Codex runs new or changed hooks only after you trust them: type `/hooks` in Codex and trust Barista’s hooks once. Until then Codex skips them silently and doesn’t keep the Mac awake. Barista never trusts its own hooks for you.
 
@@ -64,26 +62,17 @@ The Claude desktop app (Cowork, and anything else it runs) and the ChatGPT deskt
 - The 8-hour cap covers the whole burst of activity, not each session: when it's reached, Barista waits for 2 quiet minutes before starting again. Turning an app off cancels its session and discards any sample in progress.
 - Agent work in the ChatGPT app runs on Codex, so Codex's hooks (below) also cover it and its tokens appear under Codex in usage. Busy-watching adds keep-awake for everything else the app does.
 
-## Older connections
+## Cursor hooks
 
-Automatic setup skips Cursor. Older usage records retain their original labels. To remove a previously installed hook, run `barista hooks uninstall --agent cursor`. Remove an old MCP registration with `barista mcp uninstall --agent cursor`.
+`barista hooks install --agent cursor` (or **Settings → Agents → Cursor → Connect**) writes `beforeSubmitPrompt`, `postToolUse`, `afterAgentResponse`, `stop`, and `sessionEnd` hooks to `~/.cursor/hooks.json` with the command `barista hook --agent cursor`. A prompt acquires the conversation's lease (titled “Cursor · <folder>”), tool calls and replies renew it under the same rules as Claude's tool events, and `stop` or `sessionEnd` releases it. The hook prints `{"continue":true}` for `beforeSubmitPrompt` and `{}` otherwise, always exits 0, and appends each prompt and stop (time, conversation and generation IDs, model, status; never prompt text) to `cursor-usage.jsonl` for usage tracking. Uninstalling removes only Barista's entries.
 
 ## Usage
 
-`barista usage [--period today|week|month|all] [--json]` and the MCP tool `barista_usage` (`period`, default `week`) report sessions, requests, and tokens per agent and model, with costs estimated at API list prices, plus active time, sessions, tokens, models, and cost per project (`projects` in each period). They also report each plan’s limits (`limits`): for every window, the percent used, when it resets, and its pace: `projectedPercent` (where it will be at the reset at this rate), `pace` (`over` when it is on course to run out first), and `limitAt` (when it runs out). Before a large job (many subagents, a long refactor), check that the plan has room; if a window is `over` or nearly used, do less at once or wait for `resetsAt`. `barista limits refresh [--agent claude|codex]` checks local Claude observations or refreshes limits via the Codex CLI. `barista report` writes the same data as a visual HTML report and opens it in the browser (`--no-open` to only write it). They read local logs in the calling process and never need the app. The JSON shape and counting rules are in [USAGE.md](USAGE.md). Treat costs as estimates, not a bill.
-
-## Copilot CLI and Grok Build
-
-Use `barista hooks install --agent copilot` or `barista hooks install --agent grok` to register a user hook. The CLI writes `hooks/barista.json` under the agent’s configuration directory. Restart the agent. Check the registration with `barista hooks status --agent copilot`. Replace `install` with `uninstall` to disconnect. For Copilot, each event carries a session ID and the command names the event. Prompt submission acquires a hold, tool calls renew it and agent stop or session end releases it.
-
-Claude Code, Codex, Copilot CLI and Grok Build hooks save user submissions in `prompts.jsonl` by default. Preferences in `prompt-settings.json` use the keys `claude`, `codex`, `copilot` and `grok`. A false value disables new copies and native log reads for that agent. Malformed settings disable capture. Existing saved copies remain until cleared. Previously stored explicit opt-outs are respected. Earlier portable versions removed the global flag when disabled, so a missing flag now takes the enabled default. Review settings before connecting hooks.
+`barista usage [--period today|week|month|all] [--json]` and the MCP tool `barista_usage` (`period`, default `week`) report sessions, requests, and tokens per agent and model, with costs estimated at API list prices, plus active time, sessions, tokens, models, and cost per project (`projects` in each period). They also report each plan’s limits (`limits`): for every window, the percent used, when it resets, and its pace: `projectedPercent` (where it will be at the reset at this rate), `pace` (`over` when it is on course to run out first), and `limitAt` (when it runs out). Before a large job (many subagents, a long refactor), check that the plan has room; if a window is `over` or nearly used, do less at once or wait for `resetsAt`. `barista limits refresh [--agent claude|codex]` fetches a plan’s limits from the user’s account now. `barista report` writes the same data as a visual HTML report and opens it in the browser (`--no-open` to only write it). They read local logs in the calling process and never need the app. The JSON shape and counting rules are in [USAGE.md](USAGE.md). Treat costs as estimates, not a bill.
 
 ## MCP setup
 
-Use `barista mcp install --agent copilot` to add the bundled helper and `barista mcp status --agent copilot` to inspect its configuration. Restart Copilot and check `copilot mcp get barista`. To disconnect use `barista mcp uninstall --agent copilot`. The same operations support `claude` and `codex`. Running `barista mcp` with no subcommand starts the stdio server.
-
-
-On the Mac, open Agents and select an agent. Hook registration and MCP registration are independent. Claude Code, Codex and GitHub Copilot CLI support MCP setup here. Grok Build supports hooks. Review changes before trusting an agent and restart clients after updating their configuration. The manual stdio entry looks like this.
+In the Mac app, choose **Settings → Copy MCP setup**. Paste the resulting server entry into your agent client’s MCP configuration. The client must support local stdio MCP servers. The command is the bundled native executable, with `mcp` as its argument:
 
 ```json
 {
@@ -98,20 +87,17 @@ On the Mac, open Agents and select an agent. Hook registration and MCP registrat
 
 Use your app’s actual path if it is installed elsewhere. The copied setup uses its current location. The app opens automatically when a tool first needs it. Configuration key placement varies by agent client; use its supported MCP settings. Nothing is installed into or changed in other agent clients automatically.
 
-Call `tools/list` to discover permitted operations and their schemas. Each name below uses the `barista_` prefix.
+Tools:
 
-| Task | Operations |
+| Tool | Use |
 | --- | --- |
-| Inspect status and readiness | `overview`, `status`, `system`, `doctor`, `capabilities` |
-| Inspect agent work | `agents`, `sessions`, `history`, `activity` |
-| Control your current connection’s sessions | `acquire`, `heartbeat`, `extend`, `release` |
-| Inspect consumption | `usage`, `limits`, `spend`, `projects`, `days`, `compare` |
-| Estimate workload and remaining capacity | `preflight`, `capacity`, `forecast`, `anomalies`, `recommendations` |
-| Search user prompts with explicit access | `prompts` |
-
-Settings control system reads, usage reads, prompt reads and session control independently. Prompt reads are disabled by default. A grant applies to local MCP clients and may disclose results to their provider. Each connected hook saves submitted prompts locally unless disabled for that agent. This setting is independent of MCP access. Local call history omits arguments and results. A stdio connection can update only leases it acquired. A new connection cannot inherit control by supplying a known ID.
-
-Use `resources/list` and `resources/read` for permitted read-only snapshots. Check generation times before acting. For list results, request only the fields needed, set a limit and follow the returned cursor. Requests outside the schema are rejected. Check `isError` before using structured results.
+| `barista_status` | Inspect awake state, owners, display needs, battery protection, and expiry. |
+| `barista_acquire` | Acquire a named session; returns its unique ID. Parameters: `title`, optional `ttl_seconds` (default 300), `max_awake_seconds` (default 28,800), `display_awake` (default false), and local `pid`. |
+| `barista_heartbeat` | Renew your ID’s lease; optionally send `progress` (0–1) and a one-line `message` (up to 200 characters). |
+| `barista_extend` | Add `seconds` to a live session within its original hard limit. |
+| `barista_release` | Release your own ID. Repeated release is safe. |
+| `barista_history` | Read the last 20 local completion summaries. |
+| `barista_usage` | Sessions, requests, and tokens per agent and model for `today`, `week` (default), `month`, or `all`, with estimated API-price costs, and each plan’s limits with their pace. |
 
 **Agent behavior:** acquire only for active work that needs the Mac awake. Keep the returned ID. Heartbeat well before expiry (for example every 60 seconds for a 300-second lease). Release on success, failure, cancellation, or when waiting for user input. Do not stop another owner’s session. If your lease disappears because the user stopped it or battery protection ended it, do not automatically reacquire to override that choice. If work legitimately needs a new session, let the user initiate or authorize that work.
 

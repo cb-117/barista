@@ -2,336 +2,295 @@ import AppKit
 import BaristaCore
 import SwiftUI
 
-private struct AnalysisRequest: Equatable {
-    let query: UsageQuery
-    let compare: Bool
-    let generated: Date?
-}
-
-private struct Analysis: Sendable {
-    let data: UsageSelection
-    let comparison: UsageSelection?
-    let year: [Date: UsageSummary]
-}
-
-struct AnalyticsView: View {
+/// One place for every plan's limits and every agent's usage.
+struct UsageView: View {
     @ObservedObject var runtime: AppRuntime
-    @ObservedObject var navigation: MainNavigation
-    @AppStorage("privacyMode") private var privacy = false
-    @State private var analysis: Analysis?
-    private var compare: Bool { navigation.compare }
-    @State private var measure = ActivityMeasure.tokens
-    @State private var named = false
+    @AppStorage("usagePeriod") private var usagePeriod: String = UsagePeriod.week.rawValue
+    var showTab: (UsageTab) -> Void = { _ in }
 
     var body: some View {
-        let request = AnalysisRequest(query: navigation.query, compare: compare, generated: runtime.usage?.generatedAt)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                filters
-                if let analysis, analysis.data.query == navigation.query {
-                    contents(analysis)
-                } else if runtime.isRefreshingUsage || runtime.usage != nil {
-                    ProgressView("Preparing usage…")
+        Form {
+            DashboardSessions(runtime: runtime, session: runtime.session)
+            Section {
+                if let limits = runtime.usage?.limits {
+                    ForEach(limits, id: \.agent) { plan in limitRow(plan) }
                 } else {
-                    Text("No usage yet. Connect an agent to get started.").foregroundStyle(.secondary)
+                    Text(runtime.isRefreshingUsage ? "Reading…" : "No data yet").foregroundStyle(.secondary)
                 }
-            }.padding(20).frame(maxWidth: 1150).frame(maxWidth: .infinity)
+            } header: {
+                HStack {
+                    Text("Limits")
+                    Spacer()
+                    if runtime.isRefreshingUsage { ProgressView().controlSize(.small) }
+                    else { Button("Refresh") { runtime.refreshUsage(force: true) }.buttonStyle(.link) }
+                }
+            } footer: {
+                Text("As reported by the apps themselves. Claude Code, Cowork, and Claude chat share your Claude plan; Codex and the ChatGPT app share your ChatGPT plan. The mark on each bar is where even use would be by now.")
+            }
+
+            Section {
+                if let period = runtime.usage?.periods.first(where: { $0.period.rawValue == usagePeriod }) {
+                    ForEach(period.agents, id: \.agent) { agent in usageRow(agent) }
+                } else {
+                    Text(runtime.isRefreshingUsage ? "Reading agent logs…" : "No usage yet").foregroundStyle(.secondary)
+                }
+            } header: { Text("Usage · \((UsagePeriod(rawValue: usagePeriod) ?? .week).label)") } footer: {
+                Text("From Claude Code’s and Codex’s logs on this Mac, and Cursor’s hooks once connected (Cursor reports turns, not tokens). Costs are estimates at API list prices, not what your subscription charges. Also in Terminal: barista usage.")
+            }
+
+            Section {
+                if let period = runtime.usage?.periods.first(where: { $0.period.rawValue == usagePeriod }), !period.projects.isEmpty {
+                    ForEach(period.projects.prefix(5)) { project in projectRow(project) }
+                } else {
+                    Text(runtime.isRefreshingUsage ? "Reading agent logs…" : "No project activity yet").foregroundStyle(.secondary)
+                }
+            } header: {
+                HStack {
+                    Text("Projects")
+                    Spacer()
+                    Button("Show all projects") { showTab(.projects) }
+                        .buttonStyle(.link)
+                        .help("Time, tokens, models, and cost for every project, with a chart of each day in History.")
+                }
+            } footer: {
+                Text("Grouped by Git repository. Active time is time an agent was working or you replied within 15 minutes, across all agents in the project. Also in Terminal: barista report.")
+            }
         }
-        .task(id: request) {
-            guard let report = runtime.usage, let index = report.index else { return }
-            let value = await Task.detached(priority: .userInitiated) {
-                let current = index.select(request.query, now: report.generatedAt)
-                let previous = request.compare ? request.query.previous(now: report.generatedAt).map { index.select($0, now: report.generatedAt) } : nil
-                var year = request.query
-                year.range = .custom
-                year.from = Calendar.current.date(byAdding: .weekOfYear, value: -52, to: report.generatedAt) ?? report.generatedAt
-                year.through = report.generatedAt
-                return Analysis(data: current, comparison: previous, year: index.select(year, now: report.generatedAt).days)
-            }.value
-            if !Task.isCancelled { analysis = value }
-        }
-        .onAppear { setDefaultMeasure() }
-        .onChange(of: navigation.page) { _ in setDefaultMeasure() }
-        .onChange(of: navigation.query.model) { _ in if measure == .time { measure = .tokens } }
-        .onChange(of: privacy) { _ in named = false }
-        .onChange(of: navigation.query) { _ in named = false }
+        .formStyle(.grouped)
+        .frame(minWidth: 460, maxWidth: .infinity, minHeight: 400, maxHeight: .infinity)
+        .tint(CoffeeTheme.accent)
+        .onAppear { runtime.refreshUsage(force: true) }
     }
 
-    private func setDefaultMeasure() {
-        if navigation.page == .spend { measure = .cost }
-        else if navigation.page == .history && navigation.query.model == nil { measure = .time }
-        else { measure = .tokens }
-    }
-
-    private var filters: some View {
-        let period = runtime.usage?.periods.first { $0.period == .all }
-        let models = Set(period?.agents.flatMap { $0.models.map(\.model) } ?? []).sorted()
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Picker("Range", selection: $navigation.query.range) {
-                    ForEach(UsageRange.allCases, id: \.self) { range in Text(range.title).tag(range) }
-                }.labelsHidden().frame(width: 144)
-                Toggle("Compare previous", isOn: $navigation.compare).disabled(navigation.query.range == .all)
+    private func limitRow(_ plan: PlanLimits) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(plan.name)
                 Spacer()
-                Button("Reset") { navigation.query = UsageQuery(); navigation.compare = false }
-                Button { runtime.refreshUsage(force: true) } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                }
+                Text(sourceText(plan)).font(.caption).foregroundStyle(.secondary)
             }
-            if navigation.query.range == .custom {
-                HStack {
-                    DatePicker("From", selection: $navigation.query.from, in: ...Date(), displayedComponents: .date)
-                    DatePicker("Through", selection: $navigation.query.through, in: ...Date(), displayedComponents: .date)
-                }
-            }
-            HStack {
-                Picker("Agent", selection: $navigation.query.agent) {
-                    Text("All agents").tag(nil as UsageAgent?)
-                    ForEach(UsageAgent.allCases.filter { $0 != .cursor }, id: \.self) { agent in Text(agent.displayName).tag(Optional(agent)) }
-                }
-                Picker("Model", selection: $navigation.query.model) {
-                    Text("All models").tag(nil as String?)
-                    ForEach(models.indices, id: \.self) { i in
-                        let model = ModelIdentity(models[i])
+            if plan.available {
+                ForEach(plan.windows, id: \.id) { window in
+                    VStack(alignment: .leading, spacing: 3) {
+                        LimitBar(used: window.usedPercent, marker: window.elapsedPercent, tint: tint(window))
+                            .help(window.elapsedPercent == nil ? "" : "The mark is where even use would be by now.")
                         HStack {
-                            if !privacy, let vendor = model.vendor {
-                                VendorLogo(vendor: vendor, fallback: "cube", size: 14)
+                            Text("\(window.label) · \(Int(window.usedPercent.rounded()))% used")
+                            Spacer()
+                            if let pace = paceText(window) {
+                                Text(pace).foregroundColor(window.pace == "over" ? .orange : .secondary)
+                                    + Text(resetText(window).isEmpty ? "" : " · " + resetText(window))
+                            } else {
+                                Text(resetText(window))
                             }
-                            Text(privacy ? "Model \(i + 1)" : model.title)
-                        }.tag(Optional(models[i]))
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(spokenText(window))
                 }
-                Picker("Project", selection: $navigation.query.project) {
-                    Text("All projects").tag(nil as String?)
-                    ForEach(Array((period?.projects ?? []).enumerated()), id: \.element.id) { i, project in
-                        Text(privacy ? "Project \(i + 1)" : project.name).tag(Optional(project.project ?? ""))
-                    }
+                if let details = planDetails(plan) {
+                    Text(details).font(.caption).foregroundStyle(.secondary)
                 }
-            }.labelsHidden()
+            } else {
+                Text(unavailableText(plan.agent)).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            // Background reads never show macOS's Keychain prompt; this is the one place that asks.
+            if plan.agent == .claude && runtime.claudeAccountLimits && (runtime.claudeNeedsPermission || runtime.claudeKeychainDenied) {
+                Button("Allow access to your Claude account’s limits") { runtime.allowClaudeAccess() }
+                    .help("Barista reads Claude Code’s saved login, read-only, to ask Anthropic for your limits. macOS asks you to allow it; choose Always Allow.")
+            }
+            // Upgraded from 0.0.7 with Claude Code already connected: offer the status line in one click.
+            if plan.agent == .claude && HookAgent.claude.isInstalled && ClaudeStatusLine.status() == .notConnected {
+                Button("Add live limits to Claude Code’s status line") { runtime.addClaudeStatusLine() }
+                    .help("Claude Code shares your plan limits only with its status line. Barista adds a small one showing them; your settings are backed up first.")
+            }
         }
     }
 
-    @ViewBuilder private func contents(_ result: Analysis) -> some View {
-        let data = result.data
-        let totals = data.total
-        HStack {
-            Picker("Chart metric", selection: $measure) {
-                ForEach(ActivityMeasure.allCases, id: \.self) { item in
-                    if item != .time || (data.measuresTime && navigation.page != .models && navigation.page != .spend) { Text(item.rawValue).tag(item) }
-                }
-            }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 240)
-            Spacer()
-            if !data.projects.isEmpty {
-                UsageExportActions(data: data, names: $named, privacy: privacy)
-            }
+    private func sourceText(_ plan: PlanLimits) -> String {
+        guard let source = plan.source, let observed = plan.observedAt else { return "" }
+        return "From \(source), \(observed.formatted(.relative(presentation: .named)))"
+    }
+    private func resetText(_ window: LimitWindow) -> String {
+        if window.reset { return "Reset" }
+        guard let resets = window.resetsAt else { return "" }
+        return Calendar.current.isDateInToday(resets) || resets.timeIntervalSinceNow < 86400
+            ? "Resets \(resets.formatted(date: .omitted, time: .shortened))"
+            : "Resets \(resets.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))"
+    }
+    /// Orange once a window is nearly used or on course to run out before it resets; red when almost gone.
+    private func tint(_ window: LimitWindow) -> Color {
+        if window.usedPercent >= 95 { return .red }
+        return window.usedPercent >= 80 || window.pace == "over" ? .orange : CoffeeTheme.accent
+    }
+    /// "Runs out at 1:40 PM", or "On pace for 48%" when it will last until the reset.
+    private func paceText(_ window: LimitWindow) -> String? {
+        if let limitAt = window.limitAt { return "Runs out \(LimitAlerts.timeText(limitAt, now: Date()))" }
+        guard window.usedPercent < 99.5, let projected = window.projectedPercent else { return nil }
+        return "On pace for \(Int(projected.rounded()))%"
+    }
+    /// One sentence for VoiceOver: "Session, 62 percent used, runs out at 1:40 PM, resets 3:10 PM".
+    private func spokenText(_ window: LimitWindow) -> String {
+        var parts = [window.label, "\(Int(window.usedPercent.rounded())) percent used"]
+        if let pace = paceText(window) { parts.append(pace) }
+        if !resetText(window).isEmpty { parts.append(resetText(window)) }
+        return parts.joined(separator: ", ")
+    }
+    private func planDetails(_ plan: PlanLimits) -> String? {
+        var parts: [String] = []
+        if let name = plan.plan { parts.append("Plan: \(name)") }
+        if let credits = plan.credits {
+            if credits.unlimited { parts.append("Unlimited credits") }
+            else if let balance = credits.balance, let value = Double(balance) { parts.append("\(Int(value)) credits") }
         }
-        if data.projects.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("No activity in this selection", systemImage: "chart.bar").font(.headline)
-                Text("Try a wider date range, clear filters or check your agent connections.").foregroundStyle(.secondary)
-                Button("Open Agents") { navigation.page = .agents }
-            }.padding(.vertical, 12)
-        } else {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4),
-                      alignment: .leading, spacing: 12) {
-                if data.measuresTime { WorkspaceNumber(label: "Active time", value: ActivityMeasure.time.label(totals), highlighted: measure == .time) }
-                WorkspaceNumber(label: "Tokens", value: ActivityMeasure.tokens.label(totals), highlighted: measure == .tokens)
-                WorkspaceNumber(label: "API estimate", value: ActivityMeasure.cost.label(totals), highlighted: measure == .cost)
-                WorkspaceNumber(label: "Sessions", value: totals.sessions.formatted())
-                WorkspaceNumber(label: "Cache read share", value: totals.cacheShare?.formatted(.percent.precision(.fractionLength(1))) ?? "Unavailable", compact: true)
-                WorkspaceNumber(label: "Input", value: totals.input.formatted(), compact: true)
-                WorkspaceNumber(label: "Output", value: totals.output.formatted(), compact: true)
-                WorkspaceNumber(label: "Cache writes", value: totals.writes.formatted(), compact: true)
+        for spend in plan.windows where spend.id == "spend_limit" || spend.id == "extra_usage" {
+            guard let used = spend.usedUSD, let limit = spend.limitUSD else { continue }
+            let what = spend.id == "extra_usage" ? "Extra usage: " : ""
+            parts.append(what + String(format: "$%.2f of $%.2f", used, limit) + (spend.period.map { " \($0)" } ?? ""))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+    private func unavailableText(_ agent: UsageAgent) -> String {
+        switch agent {
+        case .claude: runtime.claudeAccountLimits
+            ? "No data yet. Barista reads your Claude limits from your Claude account every few minutes (and from Claude Code’s status line in a terminal)."
+            : "No data yet. Turn on “Show Claude plan limits from your Claude account” in Settings → Agents, or use Claude Code in a terminal with Barista’s status line."
+        case .codex: runtime.codexAccountLimits
+            ? "No data yet. Barista reads your ChatGPT limits from your ChatGPT account every few minutes once you’re signed in to Codex."
+            : "No data yet. Appears after your next Codex or ChatGPT-app task."
+        case .cursor: "Not available on this computer. Cursor doesn’t share plan limits with other apps."
+        }
+    }
+
+    private func usageRow(_ agent: AgentUsage) -> some View {
+        let t = agent.totals
+        let active = agent.agent == .cursor ? t.turns > 0 || t.sessions > 0 : t.totalTokens > 0
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(agent.agent.displayName)
+                    Text(active ? usageDetail(agent.agent, t) : "No activity").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if active && agent.agent != .cursor {
+                    Text(UsageReport.formatCost(t.estimatedCost)).monospacedDigit()
+                        .help(t.unpricedTokens > 0 ? "\(UsageReport.formatTokens(t.unpricedTokens)) tokens from models without a known price aren’t included." : "Estimated at API list prices.")
+                }
             }
-            .padding(14)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 14))
-            if let previous = result.comparison, compare {
-                HStack {
-                    Text("Previous period").foregroundStyle(.secondary)
-                    Text(measure.label(previous.total)).monospacedDigit()
-                    let baseline = measure.value(previous.total)
-                    if baseline > 0 {
-                        let delta = (measure.value(totals) - baseline) / baseline
-                        Text(delta.formatted(.percent.precision(.fractionLength(1)).sign(strategy: .always()))).monospacedDigit()
+            if active {
+                ForEach(agent.models.prefix(4), id: \.model) { model in
+                    HStack {
+                        Text(model.model).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(agent.agent == .cursor ? "\(model.turns) turn\(model.turns == 1 ? "" : "s")"
+                             : "\(UsageReport.formatTokens(model.totalTokens)) · \(UsageReport.formatCost(model.estimatedCost))")
+                            .monospacedDigit()
                     }
+                    .font(.caption).foregroundStyle(.secondary).padding(.leading, 12)
                 }
             }
-            Text(UsageExport.note).font(.caption).foregroundStyle(.secondary)
-            if totals.unpriced > 0 { Text("\(totals.unpriced.formatted()) unpriced tokens").foregroundStyle(.orange) }
-            if !data.measuresTime { Text("Elapsed time is unavailable by model.").font(.caption) }
-            let table = AnalyticsTable(data: data, navigation: navigation, privacy: privacy, measure: measure)
-            if navigation.page == .models || navigation.page == .spend { table }
-            ActivityChart(data: data, measure: measure, select: navigation.day)
-            if navigation.page != .models && navigation.page != .spend { table }
         }
-        if navigation.page == .history {
-            Divider()
-            Text("Year in review").font(.headline)
-            ActivityHeatMap(days: result.year, measure: measure, open: navigation.day)
+    }
+    private func projectRow(_ project: ProjectUsage) -> some View {
+        let t = project.totals
+        var parts = ["\(t.sessions) session\(t.sessions == 1 ? "" : "s")"]
+        if t.totalTokens > 0 { parts.append("\(UsageReport.formatTokens(t.totalTokens)) tokens") }
+        if t.turns > 0 { parts.append("\(t.turns) Cursor turn\(t.turns == 1 ? "" : "s")") }
+        parts += project.agents.map(\.agent.displayName)
+        return HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(project.name).lineLimit(1).truncationMode(.middle).help(project.project ?? "Activity with no folder")
+                Text(parts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(UsageReport.formatDuration(t.activeSeconds)).monospacedDigit()
+                if t.totalTokens > 0 {
+                    Text(UsageReport.formatCost(t.estimatedCost)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
         }
+    }
+
+    private func usageDetail(_ agent: UsageAgent, _ t: UsageTotals) -> String {
+        let sessions = "\(t.sessions) session\(t.sessions == 1 ? "" : "s")"
+        if agent == .cursor {
+            return "\(sessions) · \(t.turns) turn\(t.turns == 1 ? "" : "s") · \(UsageReport.formatDuration(t.activeSeconds)) active"
+        }
+        return "\(sessions) · \(UsageReport.formatTokens(t.totalTokens)) tokens (\(UsageReport.formatTokens(t.cacheReadTokens)) from cache)"
     }
 }
 
-private struct AnalyticsTable: View {
-    struct Row: Identifiable {
-        let id: String
-        let title: String
-        let value: UsageSummary
-        var day: Date?
-        var agent: UsageAgent?
-        var vendor: String?
-        var sortName: String { day.map { $0.formatted(.iso8601) } ?? title }
-        var seconds: Int { value.seconds }
-        var turns: Int { value.turns }
-        var tokens: Int { value.tokens }
-        var cost: Double { value.cost ?? -1 }
-        var sessions: Int { value.sessions }
-    }
-    let data: UsageSelection
-    @ObservedObject var navigation: MainNavigation
-    let privacy: Bool
-    let measure: ActivityMeasure
-    @State private var sort = [KeyPathComparator(\Row.tokens, order: .reverse)]
-    @State private var selected: String?
-
-    private var rows: [Row] {
-        switch navigation.page {
-        case .history:
-            return data.days.map { day, value in
-                Row(id: String(day.timeIntervalSince1970), title: day.formatted(date: .abbreviated, time: .omitted), value: value, day: day)
-            }
-        case .projects:
-            return data.projects.keys.sorted().enumerated().map { i, id in
-                Row(id: id, title: privacy ? "Project \(i + 1)" : UsageSelection.projectLabel(id), value: data.projects[id]!)
-            }
-        case .usage:
-            return data.agents.map { agent, value in Row(id: agent.rawValue, title: agent.displayName, value: value, agent: agent) }
-        default:
-            return data.models.keys.sorted().enumerated().map { i, id in
-                let model = ModelIdentity(id)
-                return Row(id: id, title: privacy ? "Model \(i + 1)" : model.title, value: data.models[id]!,
-                           vendor: privacy ? nil : model.vendor)
-            }
-        }
-    }
-
-    private var title: String {
-        switch navigation.page {
-        case .history: "Day"
-        case .projects: "Project"
-        case .usage: "Agent"
-        default: "Model"
-        }
-    }
-
-    private func rowLabel(_ row: Row) -> some View {
-        HStack(spacing: 6) {
-            if let vendor = row.vendor ?? row.agent.map(VendorLogo.vendor) {
-                VendorLogo(vendor: vendor, fallback: "cube", size: 15).accessibilityHidden(true)
-            }
-            Text(row.title).lineLimit(1).truncationMode(.tail)
-        }.help(row.title)
-    }
+/// A limit's bar: how much is used, with a mark where even use would be by now.
+private struct LimitBar: View {
+    let used: Double
+    let marker: Double?
+    let tint: Color
 
     var body: some View {
-        let showTurns = title == "Model" || !data.measuresTime
-        let entries = rows.sorted { $0.sortName < $1.sortName }.sorted(using: sort)
-        VStack(alignment: .leading, spacing: 8) {
-            if title == "Model", let peak = entries.map({ measure.value($0.value) }).max(), peak > 0 {
-                ForEach(entries.sorted { measure.value($0.value) > measure.value($1.value) }.prefix(5)) { row in
-                    Button {
-                        filter(row)
-                    } label: {
-                        HStack {
-                            rowLabel(row).frame(width: 186, alignment: .leading)
-                            UsageMeter(fraction: measure.value(row.value) / peak)
-                            Text(measure.label(row.value)).monospacedDigit().frame(width: 84, alignment: .trailing)
-                        }
-                    }.buttonStyle(.plain)
-                }
-            }
-            HStack(alignment: .top, spacing: 10) {
-                Table(entries, selection: $selected, sortOrder: $sort) {
-                    TableColumn(title, value: \.sortName) { row in
-                        rowLabel(row)
-                    }.width(min: 130, ideal: 205)
-                    TableColumn(showTurns ? "Turns" : "Active", value: showTurns ? \.turns : \.seconds) { row in
-                        Text(showTurns ? row.turns.formatted() : UsageReport.formatDuration(row.seconds)).monospacedDigit()
-                    }.width(min: 60, ideal: 75)
-                    TableColumn("Tokens", value: \.tokens) { row in Text(row.tokens.formatted()).monospacedDigit() }
-                        .width(min: 70, ideal: 95)
-                    TableColumn("API est.", value: \.cost) { row in Text(UsageReport.formatCost(row.value.cost)).monospacedDigit() }
-                        .width(min: 62, ideal: 82)
-                    TableColumn("Sessions", value: \.sessions) { row in Text(row.sessions.formatted()).monospacedDigit() }
-                        .width(min: 60, ideal: 76)
-                }
-                .contextMenu(forSelectionType: String.self) { ids in
-                    if let row = entries.first(where: { ids.contains($0.id) }) {
-                        Button("Filter by \(title.lowercased())") { filter(row) }
-                        Button("Copy tokens") { copy(String(row.tokens)) }
-                        Button("Copy API estimate") { if let amount = row.value.cost { copy(String(amount)) } }.disabled(row.cost < 0)
-                    }
-                } primaryAction: { ids in
-                    if let row = entries.first(where: { ids.contains($0.id) }) { filter(row) }
-                }
-                .frame(minWidth: 260).frame(height: max(selected == nil ? 72 : 285, min(360, CGFloat(entries.count * 27 + 38))))
-                if let row = entries.first(where: { $0.id == selected }) {
-                    inspector(row).frame(width: 192)
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let fill = width * min(100, max(0, used)) / 100
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.12))
+                if used > 0 { Capsule().fill(tint).frame(width: max(geometry.size.height, fill)) }
+                if let marker {
+                    Capsule().fill(Color.primary.opacity(0.6))
+                        .frame(width: 2, height: geometry.size.height + 5)
+                        .offset(x: min(width - 2, max(0, width * min(100, max(0, marker)) / 100 - 1)))
                 }
             }
         }
-        .workspaceChange(selected)
-        .onAppear { updateOrder() }
-        .onChange(of: measure) { _ in updateOrder() }
+        .frame(height: 6)
+        .padding(.vertical, 3)
     }
+}
 
-    private func updateOrder() {
-        switch measure {
-        case .time: sort = [KeyPathComparator(\Row.seconds, order: .reverse)]
-        case .cost: sort = [KeyPathComparator(\Row.cost, order: .reverse)]
-        case .tokens: sort = [KeyPathComparator(\Row.tokens, order: .reverse)]
-        }
-    }
+/// Keep live timer updates local to the session controls.
+private struct DashboardSessions: View {
+    @ObservedObject var runtime: AppRuntime
+    @ObservedObject var session: AwakeSession
 
-    private func filter(_ row: Row) {
-        if let day = row.day { navigation.day(day) }
-        else if let agent = row.agent { navigation.query.agent = agent; navigation.page = .projects }
-        else if navigation.page == .projects { navigation.query.project = row.id; navigation.page = .models }
-        else { navigation.query.model = row.id; navigation.page = .projects }
-        selected = nil
-    }
-
-    private func inspector(_ row: Row) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+    var body: some View {
+        Section {
             HStack {
-                Text(row.title).font(.headline).lineLimit(2)
+                Label(session.isActive ? "Keeping awake" : "Resting",
+                      systemImage: session.isActive ? "cup.and.saucer.fill" : "cup.and.saucer")
+                    .font(.headline)
                 Spacer()
-                Button { selected = nil } label: { Label("Close inspector", systemImage: "xmark").labelStyle(.iconOnly) }.buttonStyle(.plain)
-            }
-            if title == "Model", !privacy {
-                Text(row.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-            Divider()
-            Text("\(row.tokens.formatted()) tokens")
-            Text("\(row.sessions.formatted()) sessions · \(row.value.turns) turns")
-            Text("Input \(row.value.input.formatted())")
-            Text("Output \(row.value.output.formatted())")
-            Text("Cache reads \(row.value.reads.formatted())")
-            Text("Cache writes \(row.value.writes.formatted())")
-            Button("Filter by \(title.lowercased())") { filter(row) }
-            if navigation.page == .projects, !privacy, row.id.hasPrefix("/") {
-                Button("Show in Finder") {
-                    var folder: ObjCBool = false
-                    if FileManager.default.fileExists(atPath: row.id, isDirectory: &folder), folder.boolValue {
-                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: row.id)
+                if let timer = session.manualSession {
+                    if timer.expiresAt != nil {
+                        Text(session.menuBarCountdown).monospacedDigit()
+                        Button("+15 min") { session.addTime(900) }.disabled(!session.canAddTime(900))
+                        Button("+1 hr") { session.addTime(3600) }.disabled(!session.canAddTime(3600))
+                    } else {
+                        Text("Until stopped")
+                    }
+                    Button("Stop timer") { session.stopManual() }
+                } else {
+                    ForEach(BrewDuration.quick, id: \.rawValue) { duration in
+                        Button(duration.rawValue) { runtime.startManual(seconds: duration.quickSeconds) }
+                            .disabled(session.batteryBlocked)
+                            .accessibilityLabel(duration.accessibilityName)
                     }
                 }
             }
-        }.monospacedDigit().padding(10).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+            if session.batteryBlocked {
+                Text("Connect power or charge above \(session.batteryThreshold)% to start.").foregroundStyle(.secondary)
+            }
+            if let error = session.error { Text(error).foregroundStyle(.red) }
+            ForEach(session.sessions.filter { $0.source != .manual }, id: \.id) { lease in
+                TaskRow(lease: lease, session: session)
+            }
+            if let summary = runtime.scheduleSummary {
+                HStack {
+                    Label(summary.text, systemImage: "calendar")
+                    Spacer()
+                    if summary.paused { Button("Resume now") { runtime.resumeSchedule() } }
+                }
+            }
+        } header: { Text("Sessions") }
     }
 }

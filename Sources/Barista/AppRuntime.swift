@@ -1,10 +1,8 @@
 import AppKit
-import Carbon
 import BaristaCore
 import Combine
 import ServiceManagement
 import UserNotifications
-import WidgetKit
 
 enum AgentStatus { case notFound, disconnected, connected, moved }
 
@@ -27,82 +25,14 @@ enum LoginStatus { case on, needsApproval, off }
 final class AppRuntime: ObservableObject {
     let session: AwakeSession
     @Published var notice: String? { didSet { if notice == nil || notice != oldValue { noticePane = nil } } }
-    @Published private(set) var confirmation: String?
-    private var clearConfirmation: Task<Void, Never>?
-
-    private func confirm(_ text: String, seconds: Int = 3) {
-        clearConfirmation?.cancel()
-        confirmation = text
-        clearConfirmation = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            if !Task.isCancelled { self?.confirmation = nil }
-        }
-    }
-
     /// A System Settings page that would resolve the current notice.
     @Published private(set) var noticePane: SystemSettingsPane?
     @Published private(set) var loginStatus: LoginStatus = .off
     @Published private(set) var notificationAuthorization: UNAuthorizationStatus = .notDetermined
     @Published private(set) var launchAtLogin = false
     @Published private(set) var notificationsEnabled = false
-    @Published var privacyMode = UserDefaults.standard.bool(forKey: "privacyMode") {
-        didSet {
-            defaults.set(privacyMode, forKey: "privacyMode")
-            if privacyMode && !isPreview {
-                PhoneLink.shared.cancel()
-                UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-            }
-            publishWidgetSnapshot()
-            onAppearanceChange?()
-        }
-    }
-    @Published var menuDetail = UserDefaults.standard.string(forKey: "menuDetail") ?? "time" {
-        didSet { defaults.set(menuDetail, forKey: "menuDetail"); onAppearanceChange?() }
-    }
-    var muted: Bool {
-        if defaults.double(forKey: "muteUntil") > Date().timeIntervalSince1970 { return true }
-        if defaults.bool(forKey: "focusMode") && session.isActive { return true }
-        return defaults.bool(forKey: "quietEnabled") && QuietHours.contains(hour: Calendar.current.component(.hour, from: Date()),
-            start: defaults.object(forKey: "quietStart") as? Int ?? 22, end: defaults.object(forKey: "quietEnd") as? Int ?? 7)
-    }
     @Published var showCountdown: Bool { didSet { defaults.set(showCountdown, forKey: "showCountdown"); onAppearanceChange?() } }
     /// Left-clicking the menu-bar cup turns keeping awake on and off instead of opening the panel.
-    /// CPU, memory, disk, and battery, sampled every 3 seconds while the panel or main window is open.
-    @Published private(set) var metrics: SystemMetrics? {
-        didSet { if let metrics { metricsHistory = Array((metricsHistory + [MetricsSample(date: Date(), metrics: metrics)]).suffix(120)) } }
-    }
-    /// The last 6 minutes of samples, for the Mac page's charts.
-    @Published private(set) var metricsHistory: [MetricsSample] = []
-    private let monitor = SystemMonitor()
-    private var metricsTimer: Timer?
-    private var metricsViewers = 0
-    func watchMetrics(_ on: Bool) {
-        guard !isPreview else { return }
-        metricsViewers = max(0, metricsViewers + (on ? 1 : -1))
-        if metricsViewers > 0, metricsTimer == nil {
-            metrics = monitor.sample()
-            let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
-                Task { @MainActor in guard let self else { return }; self.metrics = self.monitor.sample() }
-            }
-            timer.tolerance = 0.5
-            RunLoop.main.add(timer, forMode: .common)
-            metricsTimer = timer
-        } else if metricsViewers == 0 {
-            metricsTimer?.invalidate()
-            metricsTimer = nil
-        }
-    }
-    /// "system", "light", or "dark": the panel and the main window.
-    @Published var appearance: String = UserDefaults.standard.string(forKey: "appearance") ?? "system" {
-        didSet { defaults.set(appearance, forKey: "appearance"); applyAppearance() }
-    }
-    func applyAppearance() {
-        NSApp.appearance = switch appearance {
-        case "light": NSAppearance(named: .aqua)
-        case "dark": NSAppearance(named: .darkAqua)
-        default: nil
-        }
-    }
     @Published var clickToToggle: Bool { didSet { defaults.set(clickToToggle, forKey: "clickToToggle"); onAppearanceChange?() } }
     @Published var shortcutEnabled: Bool { didSet { defaults.set(shortcutEnabled, forKey: "shortcutEnabled"); configureShortcut() } }
     @Published var shortcutChoice: String { didSet { defaults.set(shortcutChoice, forKey: "shortcutChoice"); configureShortcut() } }
@@ -112,7 +42,6 @@ final class AppRuntime: ObservableObject {
     /// Fires each time the panel is about to open. The popover's view is reused, so SwiftUI's onAppear runs only once.
     let panelWillShow = PassthroughSubject<Void, Never>()
     var onShowSettings: (() -> Void)?
-    var onShowDashboard: (() -> Void)?
     var onShowUsage: ((UsageTab?) -> Void)?
     /// "Claude 24% · ChatGPT 6%": each plan's most-used current window, for the panel.
     var limitsSummary: String? {
@@ -154,26 +83,19 @@ final class AppRuntime: ObservableObject {
             }
         }
     }
-    @Published var codexAccountLimits = UserDefaults.standard.bool(forKey: "providerLimitsEnabled") {
+    /// Ask ChatGPT for the ChatGPT plan's limits with Codex's saved login (read-only).
+    @Published var codexAccountLimits: Bool = UserDefaults.standard.object(forKey: "codexAccountLimits") as? Bool ?? true {
         didSet {
-            defaults.set(codexAccountLimits, forKey: "providerLimitsEnabled")
-            if codexAccountLimits { fetchCodexAccountLimits(force: true) }
-            else { CodexAccount.forget(); refreshUsage(force: true) }
+            UserDefaults.standard.set(codexAccountLimits, forKey: "codexAccountLimits")
+            if codexAccountLimits {
+                fetchCodexAccountLimits(force: true)
+            } else {
+                CodexAccount.forget()
+                refreshUsage(force: true)
+            }
         }
     }
-    @Published var followCodex = UserDefaults.standard.bool(forKey: "followCodex") {
-        didSet {
-            defaults.set(followCodex, forKey: "followCodex")
-            CodexAccount.forget()
-            accountMessage = nil
-            refreshUsage(force: true)
-            if followCodex { codexAccountLimits = true }
-            else { codexAccountLimits = false }
-        }
-    }
-    @Published private(set) var hasSeparateProfile = UserDefaults.standard.bool(forKey: "separateProfileConnected")
-    @Published private(set) var accountMessage: String?
-    @Published private(set) var isFetchingCodexLimits = false
+    private var isFetchingCodexLimits = false
     private var lastCodexAttempt: Date?
     /// Once a day, tell baristatime.app that a copy is running, to count active users. No ID is sent
     /// (docs/ACTIVE-USERS.md).
@@ -182,15 +104,31 @@ final class AppRuntime: ObservableObject {
     }
     private var isSendingActivePing = false
     private var activePingTimer: Timer?
-    private var reminders = ReminderState()
-    private var warnedTimerEnd: Date?
     private let notificationDelegate = NotificationDelegate()
+    /// Ask Anthropic for the Claude plan's limits with Claude Code's saved login (read-only).
     @Published var claudeAccountLimits: Bool = UserDefaults.standard.object(forKey: "claudeAccountLimits") as? Bool ?? true {
         didSet {
-            defaults.set(claudeAccountLimits, forKey: "claudeAccountLimits")
-            refreshUsage(force: true)
+            UserDefaults.standard.set(claudeAccountLimits, forKey: "claudeAccountLimits")
+            if claudeAccountLimits {
+                // Turning it on is an explicit choice: start over, and allow macOS's Keychain prompt once.
+                claudeKeychainDenied = false
+                fetchClaudeAccountLimits(interactive: true)
+            } else {
+                ClaudeAccount.forget()
+                claudeNeedsPermission = false
+                refreshUsage(force: true)
+            }
         }
     }
+    /// Background reads can't show the Keychain prompt; the Usage window offers "Allow access" instead.
+    @Published private(set) var claudeNeedsPermission = false
+    /// You denied or cancelled the Keychain prompt: no more background attempts until you allow access
+    /// or turn the setting off and on.
+    @Published private(set) var claudeKeychainDenied: Bool = UserDefaults.standard.bool(forKey: "claudeKeychainDenied") {
+        didSet { UserDefaults.standard.set(claudeKeychainDenied, forKey: "claudeKeychainDenied") }
+    }
+    private var isFetchingClaudeLimits = false
+    private var lastClaudeAttempt: Date?
     private var usageTimer: Timer?
     /// Apps without hooks that Barista keeps the Mac awake for while they're busy (Cowork, ChatGPT).
     private var activityTimer: Timer?
@@ -242,14 +180,11 @@ final class AppRuntime: ObservableObject {
     private var shortcut: GlobalHotKey?
     private var updateTimer: Timer?
 
-    let isPreview: Bool
-
-    init(preview: (session: AwakeSession, usage: UsageReport, metrics: SystemMetrics)? = nil) {
+    init() {
         let defaults = UserDefaults.standard
-        isPreview = preview != nil
-        session = preview?.session ?? AwakeSession(defaults: defaults)
-        showCountdown = defaults.object(forKey: "showCountdown") as? Bool ?? false
-        clickToToggle = defaults.object(forKey: "clickToToggle") as? Bool ?? false
+        session = AwakeSession(defaults: defaults)
+        showCountdown = defaults.object(forKey: "showCountdown") as? Bool ?? true
+        clickToToggle = defaults.bool(forKey: "clickToToggle")
         shortcutEnabled = defaults.object(forKey: "shortcutEnabled") as? Bool ?? true
         shortcutChoice = defaults.string(forKey: "shortcutChoice") ?? "controlOptionCommand"
         agentAccess = defaults.object(forKey: "agentAccess") as? Bool ?? true
@@ -259,11 +194,6 @@ final class AppRuntime: ObservableObject {
         schedulePausedUntil = (defaults.object(forKey: "schedulePausedUntil") as? Date).flatMap { $0 > Date() ? $0 : nil }
         session.keepDisplayAwake = defaults.object(forKey: "keepDisplayAwake") as? Bool ?? true
         session.batteryThreshold = defaults.object(forKey: "batteryThreshold") as? Int ?? 20
-        if let preview {
-            usage = preview.usage
-            metrics = preview.metrics
-            return
-        }
         session.onCompletion = { [weak self] completion in
             self?.scheduleEnded(completion)
             self?.notify(completion)
@@ -273,9 +203,9 @@ final class AppRuntime: ObservableObject {
         if let handoff = defaults.data(forKey: Self.handoffKey) {
             defaults.removeObject(forKey: Self.handoffKey)
             let count = session.restore(handoff)
-            confirm(count > 0
+            notice = count > 0
                 ? "Updated to Barista \(BaristaVersion.current). \(count == 1 ? "Your session is" : "All \(count) sessions are") still running."
-                : "Updated to Barista \(BaristaVersion.current).", seconds: 6)
+                : "Updated to Barista \(BaristaVersion.current)."
         }
     }
     private static let handoffKey = "updateHandoff"
@@ -340,38 +270,23 @@ final class AppRuntime: ObservableObject {
     }
 
     func start() {
-        PhoneLink.shared.start(runtime: self)
         notificationDelegate.onOpen = { [weak self] tab in
             if let tab { self?.onShowUsage?(tab) } else { self?.onShowPanel?() }
         }
-        notificationDelegate.onKeepAwake = { [weak self] seconds in
-            guard let self, self.session.manualSession == nil else { return }
-            self.startManual(seconds: seconds)
-        }
-        notificationDelegate.extendTimer = { [weak self] key in
-            guard let self, let timer = self.session.manualSession, timer.id == key,
-                  let end = timer.expiresAt, end > Date(), end.timeIntervalSinceNow <= 300 else { return }
-            self.session.addTime(1800)
-        }
-        notificationDelegate.snooze = { [weak self] in
-            self?.defaults.set(Date().addingTimeInterval(3600).timeIntervalSince1970, forKey: "muteUntil")
-        }
-        notificationDelegate.openDashboard = { [weak self] in self?.onShowDashboard?() }
         UNUserNotificationCenter.current().delegate = notificationDelegate
-        UNUserNotificationCenter.current().setNotificationCategories(NotificationDelegate.categories)
         enableLaunchAtLoginOnFirstInstall()
-        repairMovedAgents()
-        applyAppearance()
         configureShortcut()
         configureAgentAccess()
         refreshAgentStatus()
         scheduleUpdateChecks()
         refreshPermissions()
         refreshUsage()
+        fetchClaudeAccountLimits()
         fetchCodexAccountLimits()
         let timer = Timer(timeInterval: 300, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshUsage()
+                self?.fetchClaudeAccountLimits()
                 self?.fetchCodexAccountLimits()
             }
         }
@@ -379,7 +294,7 @@ final class AppRuntime: ObservableObject {
         RunLoop.main.add(timer, forMode: .common)
         usageTimer = timer
         let activity = Timer(timeInterval: ActivityPolicy.sampleInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.sampleActivity(); self?.checkReminders() }
+            Task { @MainActor in self?.sampleActivity() }
         }
         activity.tolerance = 2
         RunLoop.main.add(activity, forMode: .common)
@@ -555,75 +470,80 @@ final class AppRuntime: ObservableObject {
             activityLeases[app.id] = lease.id
         }
     }
-    func fetchCodexAccountLimits(force: Bool = false, action: CodexAccount.Action = .refresh) {
-        guard !isFetchingCodexLimits, codexAccountLimits || action != .refresh else { return }
-        guard force || defaults.bool(forKey: "automaticProfileRefresh") else { return }
-        if !force, let lastCodexAttempt, Date().timeIntervalSince(lastCodexAttempt) < 295 { return }
-        isFetchingCodexLimits = true
-        lastCodexAttempt = Date()
-        let followingExisting = followCodex
-        let follow = action == .logout ? false : followingExisting
+    /// Fetches Claude account limits off the main actor, then refreshes the report. Never more than one at a
+    /// time. Background fetches (launch and the timer) are at least 5 minutes apart and never show the
+    /// Keychain prompt; `interactive` fetches come from an explicit choice (Allow access, turning it on).
+    func fetchClaudeAccountLimits(interactive: Bool = false) {
+        guard claudeAccountLimits, !isFetchingClaudeLimits else { return }
+        if !interactive {
+            guard !claudeKeychainDenied else { return }
+            if let last = lastClaudeAttempt, Date().timeIntervalSince(last) < 295 { return }
+        }
+        lastClaudeAttempt = Date()
+        isFetchingClaudeLimits = true
         Task.detached(priority: .utility) {
-            let outcome = CodexAccount.refresh(action: action, follow: follow, followingExisting: followingExisting) { url in
-                DispatchQueue.main.async { NSWorkspace.shared.open(url) }
-            }
+            let outcome = await ClaudeAccount.refresh(interactive: interactive)
             await MainActor.run {
-                defer { self.isFetchingCodexLimits = false }
-                self.accountMessage = outcome.message
-                if action == .logout && outcome.ok {
-                    self.hasSeparateProfile = false
-                    self.defaults.set(false, forKey: "separateProfileConnected")
-                    if !self.followCodex { self.codexAccountLimits = false }
-                    return
+                self.isFetchingClaudeLimits = false
+                // Turned off while asking: what was just saved is forgotten too.
+                guard self.claudeAccountLimits else { return ClaudeAccount.forget() }
+                switch outcome {
+                case .updated:
+                    self.claudeNeedsPermission = false
+                    self.claudeKeychainDenied = false
+                    self.refreshUsage(force: true)
+                case .needsPermission: self.claudeNeedsPermission = true
+                case .denied:
+                    self.claudeKeychainDenied = true
+                    self.claudeNeedsPermission = true
+                default: break
                 }
-                if action == .login && (outcome.ok || outcome == .connected) {
-                    self.hasSeparateProfile = true
-                    self.defaults.set(true, forKey: "separateProfileConnected")
-                    self.codexAccountLimits = true
-                }
-                guard self.codexAccountLimits, self.followCodex == follow else { return CodexAccount.forget() }
-                self.refreshUsage(force: true)
             }
         }
     }
-
-    /// Where the widget extension reads its snapshot; nil in builds without an App Group (no widgets).
-    private lazy var widgetStore = WidgetStore.shared(appGroup: Bundle.main.object(forInfoDictionaryKey: "BaristaAppGroup") as? String)
-    /// Writes what the widgets show and asks them to redraw, only when it changed.
-    func publishWidgetSnapshot() {
-        guard let widgetStore else { return }
-        let snapshot = WidgetSnapshot.make(sessions: session.sessions, limits: usage?.limits ?? [],
-                                           today: usage?.periods.first { $0.period == .today }, now: Date(), privacy: privacyMode, periods: usage?.periods ?? [])
-        if (try? widgetStore.save(snapshot)) == true {
-            WidgetCenter.shared.reloadAllTimelines()
-            if #available(macOS 26.0, *) { ControlCenter.shared.reloadControls(ofKind: "BaristaKeepAwake") }
+    /// Fetches ChatGPT account limits off the main actor, then refreshes the report. Never more than one at
+    /// a time, and background fetches (launch and the timer) are at least 5 minutes apart. Codex's login is
+    /// a file, so there is nothing to ask permission for; without one, nothing is sent.
+    func fetchCodexAccountLimits(force: Bool = false) {
+        guard codexAccountLimits, !isFetchingCodexLimits else { return }
+        if !force, let last = lastCodexAttempt, Date().timeIntervalSince(last) < 295 { return }
+        lastCodexAttempt = Date()
+        isFetchingCodexLimits = true
+        Task.detached(priority: .utility) {
+            let outcome = await CodexAccount.refresh()
+            await MainActor.run {
+                self.isFetchingCodexLimits = false
+                // Turned off while asking: what was just saved is forgotten too.
+                guard self.codexAccountLimits else { return CodexAccount.forget() }
+                if outcome == .updated { self.refreshUsage(force: true) }
+            }
         }
+    }
+    /// The Usage window's "Allow access": one read that may show macOS's Keychain prompt.
+    func allowClaudeAccess() {
+        claudeKeychainDenied = false
+        fetchClaudeAccountLimits(interactive: true)
     }
     /// Re-reads agent logs in the background (skipped if a refresh ran in the last minute, unless forced).
     func refreshUsage(force: Bool = false) {
-        guard !isPreview else { return }
         guard !isRefreshingUsage else { return }
         if !force, let usage, Date().timeIntervalSince(usage.generatedAt) < 60 { return }
         isRefreshingUsage = true
         let downloadPrices = checksForUpdates
         Task.detached(priority: .utility) {
             if downloadPrices { await UsagePricing.refreshIfDue() }
-            let raw = UsageStore.report(periods: UsagePeriod.allCases)
+            let report = UsageStore.report(periods: UsagePeriod.allCases)
             await MainActor.run {
-                let report = raw.showingClaudeLimits(self.claudeAccountLimits)
                 self.usage = report
-                self.publishWidgetSnapshot()
-                self.onAppearanceChange?()
                 self.isRefreshingUsage = false
                 self.sendWeeklySummaryIfDue(report)
                 self.sendLimitAlerts(report)
-                self.checkSpike(report)
             }
         }
     }
     /// Once a week, from Monday 9:00 through Tuesday: last week's totals, if there were any.
     private func sendWeeklySummaryIfDue(_ report: UsageReport, now: Date = Date()) {
-        guard !muted, weeklySummary, notificationAuthorization != .denied else { return }
+        guard weeklySummary, notificationAuthorization != .denied else { return }
         var calendar = Calendar.current
         calendar.firstWeekday = 2
         let weekday = calendar.component(.weekday, from: now) // 2 = Monday
@@ -661,7 +581,7 @@ final class AppRuntime: ObservableObject {
     /// Notifies as a plan limit fills (docs/USAGE.md, "Limit alerts"). What was already sent is remembered
     /// across launches, so each notice comes once per window.
     private func sendLimitAlerts(_ report: UsageReport, now: Date = Date()) {
-        guard !muted, limitAlerts, notificationAuthorization != .denied else { return }
+        guard limitAlerts, notificationAuthorization != .denied else { return }
         var state = defaults.data(forKey: "limitAlertState").flatMap { try? JSONDecoder().decode(LimitAlertState.self, from: $0) } ?? LimitAlertState()
         let alerts = LimitAlerts.evaluate(report.limits, state: &state, now: now)
         if let saved = try? JSONEncoder().encode(state) { defaults.set(saved, forKey: "limitAlertState") }
@@ -678,30 +598,23 @@ final class AppRuntime: ObservableObject {
         postLimitAlerts(alerts)
     }
     private func postLimitAlerts(_ alerts: [LimitAlert]) {
-        guard !muted else { return }
         for alert in alerts {
             let content = UNMutableNotificationContent()
             content.title = alert.title
             content.body = alert.body
             content.userInfo = ["open": "overview"]
-            content.categoryIdentifier = NotificationDelegate.limitCategory
-            content.threadIdentifier = "limits"
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "limit-\(UUID().uuidString)", content: content, trigger: nil))
         }
     }
     private func postWeeklySummary(_ summary: WeeklySummary, key: String) {
-        guard !muted else { return }
         defaults.set(key, forKey: "weeklySummarySent")
         let content = UNMutableNotificationContent()
         content.title = "Your week in Barista"
-        content.body = privacyMode ? "Your private weekly summary is ready in Barista." : summary.text
+        content.body = summary.text
         content.userInfo = ["open": "history"]
-        content.categoryIdentifier = NotificationDelegate.weeklyCategory
-        content.threadIdentifier = "weekly"
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "weekly-summary", content: content, trigger: nil))
     }
     func shutdown() {
-        PhoneLink.shared.shutdown()
         session.stop(reason: .appQuit)
         server.stop()
         shortcut?.unregister()
@@ -774,7 +687,6 @@ final class AppRuntime: ObservableObject {
     }
     /// Re-reads login-item and notification status, e.g. after returning from System Settings.
     func refreshPermissions() {
-        guard !isPreview else { return }
         launchAtLogin = loginEnabled
         loginStatus = loginEnabled ? .on : (loginNeedsApproval ? .needsApproval : .off)
         // Read only the (Sendable) status on the callback's thread; older SDKs reject sending the
@@ -825,8 +737,7 @@ final class AppRuntime: ObservableObject {
         objectWillChange.send()
     }
     func refreshAgentStatus() {
-        guard !isPreview else { return }
-        for agent in HookAgent.supported {
+        for agent in HookAgent.allCases {
             if !AgentHooks.installedCommands(agent: agent).isEmpty {
                 agentStatus[agent] = AgentHooks.isFullyInstalled(cliPath: cliPath, agent: agent) ? .connected : .moved
             } else {
@@ -835,24 +746,9 @@ final class AppRuntime: ObservableObject {
         }
     }
     /// Agents installed on this Mac but not yet connected, unless the user waved the suggestion off.
-    /// Agents whose connection needs a repair: shown as a badge on Settings → Agents.
-    var agentsNeedingAttention: Int { HookAgent.supported.filter { status(of: $0) == .moved }.count }
-    /// Hooks point at the CLI inside the app, so moving or updating Barista can leave them pointing at an
-    /// old path. You connected them, so repair them quietly instead of asking again.
-    /// Only for an installed copy: a build run from a source folder must never repoint your real hooks.
-    func repairMovedAgents() {
-        let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
-        guard path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else { return refreshAgentStatus() }
-        refreshAgentStatus()
-        for agent in HookAgent.supported where status(of: agent) == .moved {
-            try? AgentHooks.install(cliPath: cliPath, agent: agent)
-            if agent == .claude { try? ClaudeStatusLine.install(cliPath: cliPath) }
-        }
-        refreshAgentStatus()
-    }
     var agentsToSuggest: [HookAgent] {
         guard !defaults.bool(forKey: "agentSuggestionDismissed") else { return [] }
-        return HookAgent.supported.filter { status(of: $0) == .disconnected }
+        return HookAgent.allCases.filter { status(of: $0) == .disconnected }
     }
     func connectSuggestedAgents() {
         let agents = agentsToSuggest
@@ -879,8 +775,7 @@ final class AppRuntime: ObservableObject {
                 case .claude: notice = "Claude Code connected. New prompts keep your Mac awake until Claude finishes."
                 case .codex: notice = "Codex connected. One more step: Codex runs new hooks only after you trust them. In Codex, type /hooks and trust Barista’s hooks. Until then, Codex won’t keep your Mac awake."
                 case .cursor: notice = "Cursor connected. Its agent keeps your Mac awake while it works, and its turns appear under Usage."
-                case .copilot: notice = "GitHub Copilot connected. Copilot CLI keeps your Mac awake while it works, starting with its next session."
-                case .grok: notice = "Grok Build connected. It keeps your Mac awake while it works, starting with its next session."
+                case .copilot, .grok: notice = "\(agent.displayName) connected. Your Mac stays awake while the agent works."
                 }
             } else {
                 try AgentHooks.uninstall(agent: agent)
@@ -892,11 +787,8 @@ final class AppRuntime: ObservableObject {
     }
     func copy(_ text: String, message: String) {
         NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setString(text, forType: .string) {
-            confirm(message)
-        } else {
-            notice = "Could not copy to the clipboard. Please try again."
-        }
+        NSPasteboard.general.setString(text, forType: .string)
+        notice = message
     }
     private func configureAgentAccess() {
         // The socket stays up even when access is off, so clients get a clear "disabled"
@@ -1020,114 +912,43 @@ final class AppRuntime: ObservableObject {
         }
     }
 
-    private var panelShortcut: GlobalHotKey?
-    private var appShortcut: GlobalHotKey?
     private func configureShortcut() {
         shortcut?.unregister()
         shortcut = nil
-        panelShortcut?.unregister()
-        panelShortcut = nil
-        appShortcut?.unregister()
-        appShortcut = nil
         guard shortcutEnabled else { return }
         do {
             let shortcut = GlobalHotKey { [weak self] in self?.toggleManual() }
             try shortcut.register(choice: shortcutChoice)
             self.shortcut = shortcut
-            // Same modifiers with B opens the panel.
-            let panel = GlobalHotKey(key: kVK_ANSI_B, identifier: 2) { [weak self] in self?.onShowPanel?() }
-            try panel.register(choice: shortcutChoice)
-            self.panelShortcut = panel
-            // And D opens the full app.
-            let full = GlobalHotKey(key: kVK_ANSI_D, identifier: 3) { [weak self] in self?.onShowDashboard?() }
-            try full.register(choice: shortcutChoice)
-            self.appShortcut = full
         } catch { notice = error.localizedDescription }
     }
     private func notify(_ completion: SessionCompletion) {
-        if completion.source == .manual { clearTimerAlert() }
-        guard notificationsEnabled, notificationAuthorization != .denied,
-              reminders.shouldNotify(reason: completion.reason, scheduled: completion.isScheduled,
-                                     muted: muted, endedAt: completion.endedAt) else { return }
-        if completion.source == .agent && completion.reason != .batteryLow &&
-            defaults.object(forKey: "notifyAgentEnds") as? Bool == false { return }
+        guard notificationsEnabled, [.expired, .released, .processExited, .batteryLow].contains(completion.reason) else { return }
+        // Scheduled hours are released when you turn the schedule off or change it: nothing to announce.
+        if completion.isScheduled && completion.reason == .released { return }
         let content = UNMutableNotificationContent()
         content.title = completion.reason == .batteryLow ? "Time to save some battery" : "Coffee break complete"
-        content.body = completion.reason == .batteryLow ? "Awake sessions stopped at \(session.batteryThreshold)% battery. Your work is still running." : "\(privacyMode ? "Session" : completion.title) · \(completion.reason.label)."
-        if defaults.object(forKey: "alertSound") as? Bool ?? true { content.sound = .default }
-        if completion.reason != .batteryLow { content.categoryIdentifier = NotificationDelegate.sessionCategory }
-        content.threadIdentifier = "sessions"
+        content.body = completion.reason == .batteryLow ? "Awake sessions stopped at \(session.batteryThreshold)% battery. Your work is still running." : "\(completion.title) · \(completion.reason.label)."
+        content.sound = .default
         let identifier = completion.reason == .batteryLow ? "battery-protection" : completion.id
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     }
 }
 
-struct MetricsSample: Identifiable {
-    let date: Date
-    let metrics: SystemMetrics
-    var id: Date { date }
-}
+/// Clicking a notification: the weekly summary opens History, a limit alert opens Usage & Limits, and any
+/// other (a session ended) opens the panel.
+/// macOS calls these on a background queue, so nothing here is main-actor isolated (see the 0.0.6 crash).
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    @MainActor var onOpen: ((UsageTab?) -> Void)?
 
-extension AppRuntime {
-    private func clearTimerAlert() {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["timer-ending"])
-        warnedTimerEnd = nil
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let open = response.notification.request.content.userInfo["open"] as? String
+        Task { @MainActor in self.onOpen?(open == "history" ? .history : open == "overview" ? .overview : nil) }
+        completionHandler()
     }
-
-    private func checkReminders(now: Date = Date()) {
-        let enabled = notificationsEnabled && !muted && notificationAuthorization != .denied
-        if let warnedTimerEnd, !enabled || !defaults.bool(forKey: "timerWarnings") ||
-            session.manualSession?.expiresAt != warnedTimerEnd { clearTimerAlert() }
-        guard enabled else { return }
-        if defaults.bool(forKey: "timerWarnings"), let timer = session.manualSession,
-           timer.expiresAt?.timeIntervalSince(timer.startedAt) ?? 0 > 300,
-           reminders.timerDue(timer.expiresAt, at: now) {
-            let content = UNMutableNotificationContent()
-            warnedTimerEnd = timer.expiresAt
-            content.title = "Your timer ends soon"
-            content.body = "Fewer than five minutes remain. Other tasks keep their own awake sessions."
-            content.threadIdentifier = "sessions"
-            content.categoryIdentifier = NotificationDelegate.timerCategory
-            content.userInfo = ["timer": timer.id]
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "timer-ending", content: content, trigger: nil))
-        }
-        guard defaults.bool(forKey: "workloadAlerts") else { return }
-        let count = session.sessions.filter { $0.source == .agent }.count
-        let threshold = max(1, defaults.object(forKey: "agentWarningCount") as? Int ?? 5)
-        if reminders.began("concurrency", active: count >= threshold, at: now) {
-            workloadAlert("concurrency", "\(count) agents are active", "Check available capacity before starting more work.")
-        }
-        let heat = ProcessInfo.processInfo.thermalState
-        if reminders.began("thermal", active: heat == .serious || heat == .critical, at: now) {
-            workloadAlert("thermal", "Your Mac is running hot", "Consider pausing intensive builds or reducing concurrency.")
-        }
-    }
-
-    private func checkSpike(_ report: UsageReport) {
-        guard notificationsEnabled, !muted, notificationAuthorization != .denied, defaults.bool(forKey: "workloadAlerts"),
-              let all = report.periods.first(where: { $0.period == .all }) else { return }
-        var tokens: [String: Double] = [:]
-        for project in all.projects {
-            for day in project.days { tokens[day.date, default: 0] += Double(day.totalTokens) }
-        }
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = "yyyy-MM-dd"
-        let day = format.string(from: report.generatedAt)
-        let recent = tokens.sorted { $0.key < $1.key }.suffix(30).map { (date: $0.key, value: $0.value) }
-        guard defaults.string(forKey: "lastSpikeDay") != day,
-              let spike = Advisor.spikes(recent).first(where: { $0.date == day }) else { return }
-        defaults.set(day, forKey: "lastSpikeDay")
-        workloadAlert("usage", "Higher token usage today", "Today’s volume is \(spike.times)× your median active day.")
-    }
-
-    private func workloadAlert(_ id: String, _ title: String, _ body: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.userInfo = ["open": "dashboard"]
-        content.categoryIdentifier = NotificationDelegate.workloadCategory
-        content.threadIdentifier = "workload"
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
     }
 }

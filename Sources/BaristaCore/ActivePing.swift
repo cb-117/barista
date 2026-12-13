@@ -65,29 +65,10 @@ public enum ActivePing {
         request.setValue("Barista/\(BaristaVersion.current)", forHTTPHeaderField: "User-Agent")
         // The system would otherwise add your preferred languages; the count has no use for them.
         request.setValue("en", forHTTPHeaderField: "Accept-Language")
-        let session = Self.session()
+        let session = AccountRequest.session()
         defer { session.finishTasksAndInvalidate() }
         guard let (_, response) = try? await session.data(for: request),
               let status = (response as? HTTPURLResponse)?.statusCode else { return false }
         return (200..<300).contains(status)
-    }
-}
-
-extension ActivePing {
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
-    /// A session for one request; invalidate it afterwards.
-    static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCache = nil
-        configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
-        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }
 }

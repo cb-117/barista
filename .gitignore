@@ -6,8 +6,3 @@ rust/target/
 .wrangler/
 node_modules/
 .env
-Widgets/BaristaWidgets.xcodeproj/
-Widgets/Generated/
-mobile/ios/BaristaPhone.xcodeproj/
-mobile/ios/Generated/
-LocalAssets/

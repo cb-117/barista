@@ -157,25 +157,6 @@ fn run(arguments: Vec<String>) -> Result<i32> {
             println!("{}", help());
             return Ok(0);
         }
-        "mcp" if !options.positionals.is_empty() => {
-            use barista_core::mcp::config;
-            options.validate(&["--agent"], &[], 1)?;
-            let agent = options
-                .values
-                .get("--agent")
-                .and_then(|name| HookAgent::parse(name))
-                .filter(|a| *a != HookAgent::Grok)
-                .ok_or_else(|| CoffeeError::msg("Choose --agent claude, codex, cursor or copilot."))?;
-            let cli = cli_path();
-            match options.positionals[0].as_str() {
-                "install" => config::install(agent, &cli)?,
-                "uninstall" => config::uninstall(agent, &cli)?,
-                "status" => (),
-                _ => return Err(CoffeeError::msg("Use barista mcp install|uninstall|status --agent NAME")),
-            }
-            println!("{}", config::status(agent, &cli));
-            return Ok(0);
-        }
         "mcp" => {
             options.validate(&[], &[], 0)?;
             McpServer { connection }.run();
@@ -223,7 +204,7 @@ fn run(arguments: Vec<String>) -> Result<i32> {
                 match options.values.get("--agent") {
                     Some(name) => vec![HookAgent::parse(name)
                         .ok_or_else(|| CoffeeError::msg("--agent must be claude, codex, cursor, copilot, or grok."))?],
-                    None => HookAgent::SUPPORTED.into_iter().filter(|a| a.is_installed()).collect(),
+                    None => HookAgent::ALL.into_iter().filter(|a| a.is_installed()).collect(),
                 };
             for agent in &agents {
                 hooks::install(&cli_path(), *agent, None)?;
@@ -235,7 +216,7 @@ fn run(arguments: Vec<String>) -> Result<i32> {
                 }
             }
             if agents.is_empty() {
-                println!("No supported coding agent setup found for this user. Run barista setup again after using one of them.");
+                println!("No supported agent setup found for this user. Run barista setup again after using one of them.");
             }
             let state = connection.send(&ControlRequest::new(ControlAction::Status))?.state;
             let version = state.map(|s| s.version).unwrap_or_else(|| VERSION.to_string());
@@ -400,20 +381,6 @@ fn run(arguments: Vec<String>) -> Result<i32> {
                 ControlAction::History
             })
         }
-        "timer" => {
-            options.validate(&["--minutes"], &[], 0)?;
-            let seconds = match options.values.get("--minutes").map(String::as_str) {
-                Some("0") => 0.0,
-                Some("15") => 900.0,
-                Some("60") => 3600.0,
-                Some("240") => 14400.0,
-                _ => return Err(CoffeeError::msg("Use barista timer --minutes 0|15|60|240.")),
-            };
-            ControlRequest {
-                seconds: Some(seconds),
-                ..ControlRequest::new(ControlAction::Timer)
-            }
-        }
         "start" | "acquire" => {
             options.validate(&["--name", "--minutes", "--seconds", "--pid", "--max-awake"], &["--display"], 0)?;
             let process_id = match options.values.get("--pid") {
@@ -450,17 +417,6 @@ fn run(arguments: Vec<String>) -> Result<i32> {
             ControlRequest {
                 seconds: Some(options.duration(900.0)?),
                 ..ControlRequest::with_id(ControlAction::Extend, options.positionals[0].clone())
-            }
-        }
-        "cancel" => {
-            let ids = &options.positionals;
-            options.validate(&[], &[], ids.len())?;
-            if !(1..=barista_core::session::MAX_SESSIONS).contains(&ids.len()) || ids.iter().any(|id| !is_uuid(id)) {
-                return Err(CoffeeError::msg("Specify the session IDs to cancel."));
-            }
-            ControlRequest {
-                ids: ids.clone(),
-                ..ControlRequest::new(ControlAction::Cancel)
             }
         }
         "stop" | "release" => {
@@ -816,11 +772,9 @@ fn help() -> String {
         "Barista {VERSION} · keeps your computer awake while work happens
 
 barista status [--json]
-barista timer --minutes 0|15|60|240 [--no-launch] [--json]
 barista start --name \"Build\" [--minutes 30 | --seconds 300] [--display] [--pid PID]
 barista heartbeat SESSION_ID [--ttl 300] [--progress 0.5] [--message \"Running tests\"]
 barista extend SESSION_ID [--minutes 15 | --seconds 900]
-barista cancel SESSION_ID [SESSION_ID ...]
 barista stop SESSION_ID
 barista stop --all
 barista history [--json]
@@ -830,23 +784,20 @@ barista report [--period today|week|month|all] [--output PATH] [--no-open] [--js
 barista statusline [install|uninstall|status] [--settings PATH]
 barista limits refresh [--agent claude|codex] [--json]
 barista mcp
-barista mcp install|uninstall|status --agent claude|codex|cursor|copilot
 barista hooks install|uninstall|status [--agent claude|codex|cursor|copilot|grok] [--settings PATH]
 barista setup [--agent claude|codex|cursor|copilot|grok]
 barista version
 
-cancel stops the selected sessions only if all are still active.
-timer starts a manual timer only if none is running. Zero means until stopped.
 Agent sessions default to screen-off-friendly, expire after 5 minutes without renewal,
 and have an 8-hour hard limit (--max-awake accepts seconds, up to 24 hours).
 run renews automatically while its command runs, preserves output/exit code,
 and releases its own session on completion. Other sessions remain active.
 Stopping a session never terminates the underlying command.
 
-setup connects every agent it finds (Claude Code, Codex, Cursor) and starts Barista.
-hooks install connects Claude Code (or Codex with --agent codex, which then asks you to
-trust the hooks once with /hooks, or Cursor with --agent cursor): prompts start a session,
-tool calls renew it, and the session ends when the agent finishes its turn or exits.
+setup connects every agent it finds (Claude Code, Codex, Cursor, GitHub Copilot CLI, Grok Build) and starts Barista.
+hooks install defaults to Claude Code. Use --agent to select another agent.
+In Codex, trust the hooks once with /hooks. Tasks start a session, tool calls renew
+it, and the session ends when the agent finishes or exits. Barista ignores prompt text.
 
 usage reports sessions and tokens for Claude Code and Codex (from their local logs) and
 Cursor turns (recorded by its hooks) for today, this week, and this month, with costs

@@ -225,7 +225,7 @@ impl ReportWindow {
                 hwnd,
                 state: Rc::new(RefCell::new(State::default())),
                 sender,
-                view: RefCell::new("dashboard".into()),
+                view: RefCell::new("projects".into()),
                 period: Cell::new(Period::Week),
                 sent: Cell::new(None),
                 pending: RefCell::new(None),
@@ -245,7 +245,7 @@ impl ReportWindow {
 
     /// Opens (or brings forward) the window on `view` ("projects" or "history") and, if given, a period.
     pub fn show(&self, view: Option<&str>, period: Option<Period>) {
-        if let Some(view) = view.filter(|v| crate::desktop::valid_view(v)) {
+        if let Some(view) = view.filter(|v| matches!(*v, "projects" | "history")) {
             *self.view.borrow_mut() = view.to_string();
         }
         if let Some(period) = period {
@@ -333,11 +333,11 @@ impl ReportWindow {
             let (Some(usage), Some(updated)) = (state.usage.as_ref(), state.usage_updated) else {
                 return;
             };
-            if self.sent.get().is_some_and(|sent| sent >= updated && sent.elapsed().as_secs() < 3) {
+            if self.sent.get() == Some(updated) {
                 return;
             }
-            self.sent.set(Some(std::time::Instant::now()));
-            serde_json::json!({"type": "data", "report": crate::desktop::report(&state, usage), "period": self.period.get().id()})
+            self.sent.set(Some(updated));
+            serde_json::json!({"type": "data", "report": usage, "period": self.period.get().id()})
         };
         self.post(&message);
     }
@@ -357,7 +357,7 @@ impl ReportWindow {
                 }
             }
             "view" => {
-                if let Some(view) = message["id"].as_str().filter(|v| crate::desktop::valid_view(v)) {
+                if let Some(view) = message["id"].as_str().filter(|v| matches!(*v, "projects" | "history")) {
                     *self.view.borrow_mut() = view.to_string();
                 }
             }
@@ -418,13 +418,11 @@ impl ReportWindow {
                 (Pending::Csv(text.to_string()), name, "CSV (comma-separated values)", "*.csv", "csv")
             }
             "html" => {
-                let selected = &message["selection"];
-                if selected["id"].as_str() != Some(period.id()) || !selected["projects"].is_array() {
-                    return;
-                }
-                let report = serde_json::json!({"periods":[selected], "generatedAt":barista_core::models::format_date(barista_core::models::now()),
-                    "estimateNote":"Costs are API list price estimates. Subscription charges are separate."});
-                let page = barista_core::usage::report_page(&report, period);
+                let page = lock(app)
+                    .usage
+                    .as_ref()
+                    .map(|usage| barista_core::usage::report_page(usage, period));
+                let Some(page) = page else { return };
                 (Pending::Html(page), format!("{stem}.html"), "Web page", "*.html", "html")
             }
             "pdf" => (Pending::Pdf, format!("{stem}.pdf"), "PDF", "*.pdf", "pdf"),

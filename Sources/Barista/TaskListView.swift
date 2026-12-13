@@ -3,17 +3,15 @@ import SwiftUI
 
 /// One compact row for a command, agent, or watched app that is keeping the Mac awake.
 struct TaskRow: View {
-    @AppStorage("privacyMode") private var privacy = false
     let lease: CoffeeLease
     @ObservedObject var session: AwakeSession
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VendorLogo(vendor: privacy ? "" : VendorLogo.forSession(lease.title) ?? "", fallback: icon, size: 16)
-                .foregroundStyle(CoffeeTheme.accent).padding(.top, 1).accessibilityHidden(true)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon).foregroundStyle(CoffeeTheme.accent).font(.system(size: 13)).frame(width: 16)
             VStack(alignment: .leading, spacing: 3) {
-                Text(privacy ? sourceKind : lease.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                Text(privacy ? detail : lease.message ?? detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text(lease.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                Text(lease.message ?? detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                 if let progress = lease.progress {
                     ProgressView(value: progress).controlSize(.mini).accessibilityLabel("Task progress")
                 }
@@ -23,9 +21,9 @@ struct TaskRow: View {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
             }
             .buttonStyle(.plain).help("Stop keeping awake for this task. The task keeps running.")
-            .accessibilityLabel("Stop \(privacy ? sourceKind : lease.title)")
+            .accessibilityLabel("Stop \(lease.title)")
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
+        .padding(9)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 9))
     }
 
