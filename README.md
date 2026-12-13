@@ -27,22 +27,22 @@ Keep your Mac awake for a timer, until an app quits, or while a command or agent
 
 - A coffee-cup menu-bar control with one simple panel: pick 15m, 1h, 4h, or ∞ and press **Keep awake**. **More** has custom minutes, an end time, and “while an app runs.”
 - **Right-click** the cup for one-click timers. **Option-click** toggles your last session. Or turn on **One-click mode** in Settings, and a plain click turns keeping awake on and off.
-- **One-click Claude Code, ChatGPT Codex, and Cursor support:** Settings → Agents → **Connect**. Your Mac stays awake while the agent works and can sleep once it finishes. No MCP setup needed. (Codex asks you to trust the hooks once with `/hooks`.)
-- **Cowork and the ChatGPT app:** these apps have no hooks, so Barista keeps your computer awake while they’re busy (judged by their CPU use, including Cowork’s VM) and lets it sleep once they’ve been quiet for 5 minutes. Switch each off in Settings → Agents.
-- **Usage & Limits:** one window (panel, right-click menu, or Settings) with your Claude plan’s session and weekly limits, your ChatGPT plan’s limits and credits, and token usage per agent. Session and weekly limits show their **pace**: a mark where even use would be by now, and whether it’s on course to last until it resets or when it runs out. **Limit alerts** tell you when a limit is running out early, at 80% and 95%, when it’s used up, and when it resets. Barista reads both plans’ limits from your own accounts every few minutes, using Claude Code’s and Codex’s saved logins read-only (each can be turned off in Settings → Agents); Claude’s also come from a small status line Barista adds to Claude Code (it keeps your own if you have one). Cursor doesn’t share its limits with other apps.
-- **Usage tracking:** sessions and tokens per agent and model for today, this week, and this month, with an estimated API-price cost, in Usage & Limits, the Dashboard, the panel footer, `barista usage`, and the `barista_usage` MCP tool. Read from Claude Code’s and Codex’s own logs on your Mac; Cursor reports turns and active time through its hooks. Nothing is uploaded. Costs are estimates at API list prices, not what your subscription charges. Details: [docs/USAGE.md](docs/USAGE.md).
-- **Projects and the usage report:** active time, sessions, tokens, models, and estimated cost per project (grouped by Git repository, so worktrees count with their main checkout), in Usage & Limits and `barista usage --period week`. **Projects** and **History** (tabs in Usage & Limits on a Mac, a window from the panel on Windows) show time per project, time per day, and every project's agents and models, updating live. Select a day to see just that day, right-click a number to copy it, show a project's folder, and export a CSV, web page, PDF, or (Mac) image. A 7-day chart in the menu-bar popover or panel opens History, and a Monday notification sums up last week. `barista report` (and Linux) opens the same report in your browser. Nothing is uploaded.
-- Tasks that keep the Mac awake (agents, commands, watched apps) appear in the panel with live progress and individual stop buttons, and in the right-click menu. The menu bar shows your own timer’s time left, or how many tasks are running. Settings shows the last sessions.
+- **Claude Code, Codex, Copilot CLI and Grok Build** Agents → **Connect**. Your Mac stays awake while the agent works and can sleep once it finishes. No MCP setup needed. (Codex asks you to trust the hooks once with `/hooks`.)
+- **Cowork and the ChatGPT app:** these apps have no hooks, so Barista keeps your computer awake while they’re busy (judged by their CPU use, including Cowork’s VM) and lets it sleep once they’ve been quiet for 5 minutes. Switch each off in Agents.
+- **Dashboard and activity** show active sessions, plan windows, system health and workload suggestions. Use Command-K to find a page or start a timer and Command-comma for Settings. The menu panel has compact, idle and active layouts. Hold the cup to toggle your timer.
+- **Usage tracking:** sessions and tokens per agent and model for today, this week, and this month, with an estimated API-price cost, in Usage & Limits, the Dashboard, the panel footer, `barista usage`, and the `barista_usage` MCP tool. Read from Claude Code’s and Codex’s own logs on your Mac; Copilot CLI and Grok Build report sessions through their hooks. Costs are estimates at API list prices, not what your subscription charges. Details: [docs/USAGE.md](docs/USAGE.md).
+- **Projects, Spend, Models and Activity** let you inspect consumption and compare activity. Mac exports include only the current selection, with numbered projects unless you explicitly include names. The separate `barista report` command writes a private local file covering all four periods. It can contain paths. Use an in-app export for sharing.
+- Tasks that keep the Mac awake (agents, commands, watched apps) appear in the panel with live progress and individual stop buttons, and in the right-click menu. The menu bar shows your own timer’s time left, or how many tasks are running. Sessions shows recent work.
 - **Task-owned sessions:** commands renew their own short leases and release them on exit. Agents heartbeat during work and release when done. A missing heartbeat or watched process exit ends the session automatically.
-- **Schedule:** keep your Mac awake during set hours, such as weekdays 8–5, by the system clock (Settings → Schedule).
+- **Schedule:** keep your Mac awake during set hours, such as weekdays 8–5, by the system clock (Automations).
 - Separate display control. Agent/command sessions allow the display to sleep by default.
 - Battery protection: stops awake sessions at 20% while on battery by default, with a configurable cutoff. Your actual work continues; awake sessions do not restart automatically.
 - Launch at login, configurable global shortcut, Option-click quick toggle, optional completion notifications, and saved preferences.
-- A bundled CLI and stdio MCP server. No third-party runtime, API key, cloud account, simulated input, or network listener.
-- **One window (Mac):** Dashboard (timer, CPU, memory, storage, battery, tasks, limits, today and this week), Limits, Projects, History, and Settings in one sidebar window. Click the menu-bar cup to toggle; press and hold for the panel; open Barista again from Finder or Spotlight for the full window.
+- A bundled CLI and stdio MCP server with separate system, usage, prompt and session control permissions. Prompt access starts off. The Agents page manages hooks, MCP connections and diagnostics for supported clients.
+- **One window (Mac):** Dashboard (timer, CPU, memory, storage, battery, tasks, limits, today and this week), Limits, Projects, Activity, and Settings share a resizable window. Click the menu-bar cup for the panel or hold it to toggle your timer. Open Barista again from Finder or Spotlight for the full window.
 - **Widgets (Mac):** desktop and Notification Center widgets show awake state, a live countdown, tasks, and limits, with a button to start or stop. On macOS 26 there's also a Control Center control.
-- **More agents:** Claude Code, Codex, Cursor, GitHub Copilot CLI, and Grok Build connect from Agents.
-- **iPhone and Apple Watch (preview):** `mobile/ios` has an iPhone app with Home and Lock Screen widgets and a Watch app. They show demo data until phone pairing ships; see [docs/plans/2026-12-12-mobile-companion-spec.md](docs/plans/2026-12-12-mobile-companion-spec.md).
+- **Account labels on Mac.** In Agents or Limits, hover over an account to see the email reported by Claude Code or Codex. Click to set a local nickname. The separate ChatGPT profile and the Codex CLI have independent nicknames. For apps without account status, the nickname identifies the local profile only. Privacy mode hides both emails and nicknames.
+- **iPhone and Apple Watch** use opt-in pairing through an operator-managed encrypted relay. Phone widgets, Live Activities and the Watch complication use the last synchronized state. See [companion setup and limitations](relay/README.md) for local testing and the optional Windows/Linux bridge. No production relay is configured.
 - **Links for Shortcuts and scripts (Mac):** `barista://start?minutes=60`, `barista://stop`, `barista://panel`, `barista://usage`, `barista://settings`, `barista://dashboard`.
 - Automatic updates on Mac and Windows. With update checks enabled, Barista installs the latest stable release once it is 24 hours old, verifies the download, and relaunches with your active sessions. Turn automatic updates off or check now in Settings → Updates.
 
@@ -62,7 +62,7 @@ Starting with 0.1.2, automatic updates are on for everyone who has update checks
 
 ## Windows and Linux
 
-Barista also runs on Windows 10/11 and Linux (x86_64 and arm64), built in Rust from [`rust/`](rust/README.md). It's the same Barista: a coffee cup in the notification area (Windows) or system tray (Linux) with quick timers, your tasks, Stop all, battery protection, launch at login, and notifications, plus the same `barista` CLI, `barista run`, MCP server, and one-click Claude Code and Codex hooks. Agents and scripts work the same on every platform.
+Barista also runs on Windows 10/11 and Linux (x86_64 and arm64), built in Rust from [`rust/`](rust/README.md). It's the same Barista: a coffee cup in the notification area (Windows) or system tray (Linux) with quick timers, your tasks, Stop all, battery protection, launch at login, and notifications, plus the same `barista` CLI, `barista run`, MCP server, and hooks for Claude Code, Codex, GitHub Copilot CLI and Grok Build. Agents and scripts work the same on every platform.
 
 Windows: download **Barista-Setup.exe** from the [latest release](https://github.com/cb-117/barista/releases/latest) (it asks whether to install for just you or for everyone on the PC), or in PowerShell (no administrator rights needed):
 
@@ -80,7 +80,7 @@ Both check the download against the release’s SHA-256, install `barista` and `
 
 On Linux the tray icon is a StatusNotifierItem (no GTK needed), shown by KDE Plasma, Ubuntu, Xfce, and most desktops; on stock GNOME install the AppIndicator extension, and on trays that only support XEmbed (i3bar, dwm, tint2) run `snixembed`. Left-click or right-click the cup for the menu; the time left appears in the icon’s tooltip. Without a graphical session (a server, WSL, SSH), `barista-app` runs headless and the CLI, hooks, and MCP keep working. Linux keeps the computer awake through the desktop’s power service (GNOME, KDE, and others) and a systemd-logind idle inhibitor; Windows uses a system power request (it shows in `powercfg /requests`).
 
-What’s different from the Mac app: on Windows, clicking the cup opens a panel much like the Mac’s; on Linux it opens a menu. Neither has an end-time picker or “while an app runs” (use `barista start --pid` for that) or a global shortcut. Linux updates download from the release page.
+Windows uses a native tray and WebView2 for its panel and dashboard. Linux uses its tray menu for controls and opens a read-only dashboard in the system browser. The browser fallback binds to IPv4 loopback while in use. It stops after 90 seconds idle or one hour. See [desktop differences](rust/README.md).
 
 ## Build and run
 
@@ -105,28 +105,32 @@ zsh scripts/build-app.sh --universal
 
 Move `build/Barista.app` to Applications for everyday use. The app opens its panel on a normal launch; agent-triggered launches stay in the background. The power icon quits the app. **Stop** ends only your own timer; **Stop all** stops every awake session without terminating work.
 
-Open Settings from the gear icon, the right-click menu, or with ⌘, while Barista is active. Press ⌘W to close the front Settings or Usage & Limits window and leave timers running. Press ⌘Q to quit Barista and end its sessions. The default shortcut is **Control–Option–Command–C**. Change it in Settings. The first time Barista runs from Applications, it adds itself to macOS Login Items. At login a tiny bundled helper opens it quietly in the menu bar. Turn this off in Settings → **Launch at login**; it stays off. macOS may ask you to approve it in System Settings → General → Login Items. Notifications request permission only when you enable them.
+Open Settings from the gear icon, the right-click menu, or with ⌘, while Barista is active. Settings opens inside the main window. Press ⌘W to close the window and leave timers running. Press ⌘Q to quit Barista and end its sessions. The default shortcut is **Control–Option–Command–C**. Change it in Settings. The first time Barista runs from Applications, it adds itself to macOS Login Items. At login a tiny bundled helper opens it quietly in the menu bar. Turn this off in Settings → **Launch at login**; it stays off. macOS may ask you to approve it in System Settings → General → Login Items. Weekly and limit alerts can request quiet delivery. Enable session alerts in Notifications to request banners and sounds.
 
 ## Claude Code
 
-Choose **Settings → Agents → Claude Code → Connect**, or run (the CLI is `/Applications/Barista.app/Contents/Helpers/barista`, or `build/barista` in a source checkout):
+Choose **Agents → Claude Code → Connect**, or run (the CLI is `/Applications/Barista.app/Contents/Helpers/barista`, or `build/barista` in a source checkout):
 
 ```sh
 barista setup                   # connects Claude Code and Codex, whichever are set up
 barista hooks install           # Claude Code only; also: status | uninstall
 ```
 
-This adds Barista hooks to `~/.claude/settings.json` and leaves your other settings and hooks in place. A backup is saved next to the file as `settings.json.barista-backup`. Each conversation gets its own session: a prompt starts it, tool calls renew it, and it ends when Claude finishes its turn or exits. If Claude finishes while commands it started in the background are still running (shown as “Waiting” in Claude Code and T3), the session stays on until they exit. If you stop it in Barista, it stays stopped until your next prompt. If you move the app, an installed copy repairs the hooks on its own; if a hook goes missing, Settings → Agents shows **Repair**.
+This adds Barista hooks to `~/.claude/settings.json` and leaves your other settings and hooks in place. A backup is saved next to the file as `settings.json.barista-backup`. Each conversation gets its own session: a prompt starts it, tool calls renew it, and it ends when Claude finishes its turn or exits. If Claude finishes while commands it started in the background are still running (shown as “Waiting” in Claude Code and T3), the session stays on until they exit. If you stop it in Barista, it stays stopped until your next prompt. If you move the app, an installed copy repairs the hooks on its own; if a hook goes missing, Agents shows **Repair**.
 
 ## ChatGPT Codex
 
-Choose **Settings → Agents → ChatGPT Codex → Connect**, or run `barista hooks install --agent codex` (or `barista setup`). This adds the same hooks to `~/.codex/hooks.json`, used by Codex in the ChatGPT app and the Codex CLI.
+Choose **Agents → ChatGPT Codex → Connect**, or run `barista hooks install --agent codex` (or `barista setup`). This adds the same hooks to `~/.codex/hooks.json`, used by Codex in the ChatGPT app and the Codex CLI.
 
 Codex asks you to approve new hooks once: type `/hooks` in Codex and trust Barista’s hooks. After that, each Codex task keeps your Mac awake while it works, shown as “Codex · <folder>”.
 
-## Cursor
+## Grok Build
 
-Choose **Settings → Agents → Cursor → Connect**, or run `barista hooks install --agent cursor` (or `barista setup`). This adds hooks to `~/.cursor/hooks.json`: a prompt starts a session, tool calls and replies renew it, and it ends when the agent stops. Cursor reloads hooks on its own. Each turn is also recorded for usage tracking (time and model, no code; the prompt only if you turn on saving prompts on the Prompts page). Cursor doesn’t write token counts to disk, so Barista shows Cursor turns and active time rather than tokens; Cursor’s token and cost data is only available to Enterprise team admins through Cursor’s Admin API. Cursor documents hooks for its editor; its command-line agent may not run them.
+Choose **Agents > Grok Build > Connect**, or use `barista hooks install --agent grok`. Start a new session in Grok Build. The prompt starts a hold, tool events renew it, and completion, cancellation or failure ends the hold. Hook-based session tracking does not supply token counts or plan limits.
+
+## GitHub Copilot CLI
+
+Open **Agents** and select **GitHub Copilot**. Review prompt saving, connect the hooks and optionally connect MCP. Restart Copilot CLI and run `copilot mcp get barista` to verify registration. The submitted prompt starts a hold, tool calls renew it and the end of the turn releases it. This integration targets Copilot CLI. It does not attach to inline editor completions. See [the agent guide](docs/AGENTS.md).
 
 ## Use from a terminal or agent
 
@@ -175,18 +179,21 @@ This prevents **idle sleep**. It does not override closing a laptop lid, choosin
 
 Agent leases default to five minutes and an eight-hour hard cap. Commands renew a 45-second lease every ten seconds, tied to the runner’s PID and process start time. TTL and hard limits cannot exceed 24 hours. An explicit Stop or battery cutoff cannot be reversed by a heartbeat. Never reacquire automatically to override a user’s Stop.
 
-Sessions are visible and controllable in the app. The local control socket is restricted to your user account; no TCP port is opened. History stores only the last 20 task names, start/end times, and completion reasons in local preferences. Command arguments/output are not recorded. The Prompts page reads Claude Code's and Codex's own logs when you open it; for Cursor, GitHub Copilot, and Grok Build, Barista saves prompts only if you turn that on, in `~/Library/Application Support/Barista/prompts.jsonl` (readable only by you), and Clear saved deletes them. Active sessions are never restored after an app restart. You can clear history or disable agent access in Settings.
+Sessions are visible and controllable in the app. The control socket is restricted to your user account. The browser dashboard has a separate read-only loopback endpoint. History stores only the last 20 task names, start/end times, and completion reasons in local preferences. Command arguments/output are not recorded. Each connected hook saves user-submitted prompts locally by default. Use **Prompts > Save prompts** or an individual agent’s inspector to disable capture before connecting any agent you want to exclude. The Mac table loads 100 rows at a time. It also reads local Claude Code and Codex transcripts for enabled agents. Disable an agent to stop new copies and hide its native transcript. **Clear saved** deletes Barista’s copies after confirmation. It leaves provider logs alone. Active sessions are never restored after an app restart. You can clear history or disable agent access in Settings.
 
-Barista makes four kinds of network request, and each can be turned off:
+The core timer works offline. Other features can communicate outside the app.
 
-- **Your Claude plan’s limits.** The Barista app asks Anthropic for them at most every 5 minutes, using Claude Code’s saved login (read-only: Barista never refreshes, stores, or logs it). On macOS, Barista reads the login with Apple’s `security` tool, the way Claude Code does, so macOS normally doesn’t ask for Keychain access. Turn this off in Settings → Agents.
-- **Your ChatGPT plan’s limits.** The same, asking ChatGPT with Codex’s saved login, read-only. Barista keeps only the limits from the answer, not your email or account ID. Turn this off in Settings → Agents.
+- **Provider accounts.** Claude Code handles its own sign-in and reports limits through its status line. On Mac, Barista can also read a local Claude app snapshot. ChatGPT uses the Codex CLI with a separate profile by default. Follow the existing Codex login only if you want both apps to use that account. The provider manages credentials. Barista caches selected limits locally.
+- **MCP.** A connected client can pass permitted tool results to its model provider. Prompt reads require a separate grant, even if hook capture is enabled. Screen privacy masks displays and does not revoke access granted to local tools.
+- **Phone.** Pairing is optional. Each paired computer has independent permissions. The relay can observe connection metadata. Opting in to background wakes additionally shares a device token with the selected computer, relay and Apple. See [the protocol and revocation notes](relay/README.md).
 - **Updates.** Barista checks GitHub’s public releases API daily, rechecks at the publication deadline, and retries failed requests. Mac and Windows download and verify eligible updates automatically when checks are enabled. With checks on, the app also downloads [LiteLLM's public model price list](https://github.com/BerriAI/litellm) once a day so cost estimates cover new models. These requests send no identifiers, usage, or session data. Turn automatic checks off in Settings → Updates.
 - **The active-user count.** Once a day the app tells baristatime.app that a copy is running: its version, whether it’s a Mac, Windows, or Linux, and whether this is its first ping today, this week, this month, and ever. There is no install ID, and nothing about you, your computer, or your usage is sent; the server doesn’t keep your IP address. That is how Barista’s daily, weekly, and monthly users are counted. [docs/ACTIVE-USERS.md](docs/ACTIVE-USERS.md) has every detail, and the server’s code is [worker/index.js](worker/index.js). Turn it off in Settings → Updates → **Help count active users**.
 
 Local builds are ad-hoc signed. Release builds are signed with Developer ID and notarized by the Release workflow (`BARISTA_SIGN_IDENTITY` and `scripts/notarize.sh`). Intel binaries are cross-compiled; testing on an Intel Mac is recommended before a public release.
 
 ## Verify
+
+For a synthetic UI pass, run `zsh Tests/screens.sh`. It renders the Mac workspace and all three panel states under an isolated home and checks scrolling in the actual prompt table. Run `node Tests/report_check.mjs` for portable analytics and export isolation. If GitHub Copilot CLI with offline mode is installed, `python3 Tests/copilot_check.py` exercises registration, real CLI hooks and MCP with a synthetic local model. Add `--bin-dir rust/target/debug` for the portable CLI.
 
 ```sh
 swift build

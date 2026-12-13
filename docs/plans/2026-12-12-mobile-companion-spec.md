@@ -1,5 +1,8 @@
 # Spec: Barista mobile companion (iPhone first)
 
+This document records the initial design. See [the implemented relay and trust model](../../relay/README.md) for setup, data sharing and current platform behavior. Production hosting remains undecided.
+
+
 Date: 2026-12-12. Status: draft spec for discussion, nothing built.
 
 ## The problem
