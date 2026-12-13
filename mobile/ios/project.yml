@@ -1,0 +1,32 @@
+# Generates BaristaPhone.xcodeproj (git-ignored): `xcodegen generate --spec mobile/ios/project.yml`.
+# The iPhone companion. It shares models with the Mac app through the BaristaShared library.
+name: BaristaPhone
+options:
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  Barista:
+    path: ../..
+targets:
+  BaristaPhone:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: Barista
+        product: BaristaShared
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: Barista
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSCameraUsageDescription: Barista scans the pairing code your computer shows.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.connorbescos.barista.phone
+        SWIFT_VERSION: "6.0"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: "NO"
+        CODE_SIGNING_ALLOWED: "NO"
