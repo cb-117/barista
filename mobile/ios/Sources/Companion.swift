@@ -1,6 +1,9 @@
 import BaristaShared
 import Foundation
 import Observation
+#if os(iOS)
+import WidgetKit
+#endif
 
 /// One paired computer and what it last reported.
 struct Computer: Identifiable, Equatable {
@@ -74,7 +77,18 @@ final class CompanionStore {
             computers = try await transport.computers()
             if selectedID == nil { selectedID = computers.first?.id }
             error = nil
+            saveForWidgets()
         } catch { self.error = error.localizedDescription }
+    }
+
+    /// The phone's widgets read the selected computer's last status from the shared App Group.
+    private func saveForWidgets() {
+        #if os(iOS)
+        guard let snapshot = selected?.snapshot,
+              let store = WidgetStore.shared(appGroup: Bundle.main.object(forInfoDictionaryKey: "BaristaAppGroup") as? String),
+              (try? store.save(snapshot)) == true else { return }
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
 
     func send(_ link: BaristaLink) async {

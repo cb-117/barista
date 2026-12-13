@@ -1,12 +1,23 @@
 # Generates BaristaPhone.xcodeproj (git-ignored): `xcodegen generate --spec mobile/ios/project.yml`.
-# The iPhone companion. It shares models with the Mac app through the BaristaShared library.
+# The iPhone companion, its widgets, and the Apple Watch app. They share models with the Mac app
+# through the BaristaShared library, and the phone shares its last status with its widgets through
+# an App Group (BARISTA_PHONE_APP_GROUP; empty means widgets show sample data).
 name: BaristaPhone
 options:
   deploymentTarget:
     iOS: "18.0"
+    watchOS: "11.0"
 packages:
   Barista:
     path: ../..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    BARISTA_PHONE_APP_GROUP: ""
 targets:
   BaristaPhone:
     type: application
@@ -15,18 +26,53 @@ targets:
     dependencies:
       - package: Barista
         product: BaristaShared
+      - target: BaristaPhoneWidgets
+      - target: BaristaWatch
     info:
-      path: Generated/Info.plist
+      path: Generated/Phone-Info.plist
       properties:
         CFBundleDisplayName: Barista
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSCameraUsageDescription: Barista scans the pairing code your computer shows.
+        BaristaAppGroup: $(BARISTA_PHONE_APP_GROUP)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.connorbescos.barista.phone
-        SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
-        GENERATE_INFOPLIST_FILE: "NO"
-        CODE_SIGNING_ALLOWED: "NO"
+  BaristaPhoneWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [Widgets]
+    dependencies:
+      - package: Barista
+        product: BaristaShared
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    info:
+      path: Generated/Widgets-Info.plist
+      properties:
+        CFBundleDisplayName: Barista
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        BaristaAppGroup: $(BARISTA_PHONE_APP_GROUP)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.connorbescos.barista.phone.widgets
+  BaristaWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - Watch
+      - Sources/Companion.swift
+    dependencies:
+      - package: Barista
+        product: BaristaShared
+    info:
+      path: Generated/Watch-Info.plist
+      properties:
+        CFBundleDisplayName: Barista
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.connorbescos.barista.phone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.connorbescos.barista.phone.watchkitapp
