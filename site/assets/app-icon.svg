@@ -1,20 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
   <title>Barista macOS app icon</title>
-  <desc>A cream rounded-square tile with a sculpted espresso cup, terminal prompt, and orange steam.</desc>
+  <desc>A warm cream tile with a glossy espresso cup on a saucer, a terminal prompt on the cup, and two curls of orange steam.</desc>
   <defs>
-    <linearGradient id="tile" x1="200" y1="110" x2="810" y2="930" gradientUnits="userSpaceOnUse"><stop stop-color="#FFF9EC"/><stop offset=".52" stop-color="#FFF5DE"/><stop offset="1" stop-color="#E9D3B4"/></linearGradient>
-    <linearGradient id="cup" x1="300" y1="410" x2="660" y2="780" gradientUnits="userSpaceOnUse"><stop stop-color="#563829"/><stop offset=".55" stop-color="#3B2419"/><stop offset="1" stop-color="#2B1A12"/></linearGradient>
-    <linearGradient id="steam" x1="455" y1="237" x2="526" y2="385" gradientUnits="userSpaceOnUse"><stop stop-color="#DF8652"/><stop offset="1" stop-color="#C75A2B"/></linearGradient>
+    <linearGradient id="tile" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFBF2"/><stop offset=".55" stop-color="#F8EBD3"/><stop offset="1" stop-color="#E7CDA6"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(512 300) rotate(90) scale(420 520)">
+      <stop stop-color="#FFFFFF" stop-opacity=".85"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cup" x1="300" y1="430" x2="700" y2="780" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6B4430"/><stop offset=".5" stop-color="#432819"/><stop offset="1" stop-color="#24140C"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="300" y1="440" x2="420" y2="760" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity=".32"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="saucer" x1="512" y1="770" x2="512" y2="840" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E2773F"/><stop offset="1" stop-color="#B9501F"/>
+    </linearGradient>
+    <linearGradient id="steam" x1="0" y1="220" x2="0" y2="400" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F0A06E" stop-opacity=".35"/><stop offset="1" stop-color="#D2662F"/>
+    </linearGradient>
+    <filter id="drop" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#2B1A12" flood-opacity=".28"/>
+    </filter>
   </defs>
-  <rect x="104" y="115" width="816" height="816" rx="184" fill="#2B1A12" opacity=".08"/>
-  <rect x="104" y="104" width="816" height="816" rx="184" fill="url(#tile)"/>
-  <rect x="109" y="109" width="806" height="806" rx="179" stroke="#FFFFFF" stroke-opacity=".6" stroke-width="6"/>
-  <ellipse cx="508" cy="793" rx="258" ry="29" fill="#3B2419" opacity=".12"/>
-  <path d="M674 459h40c112 0 112 175 0 175h-40" stroke="#2B1A12" stroke-width="50"/>
-  <path d="M681 461h33c91 0 91 151 0 151" stroke="#563829" stroke-width="18" stroke-linecap="round"/>
-  <path d="M267 423h421v191c0 103-59 156-159 156h-103c-100 0-159-53-159-156Z" fill="url(#cup)"/>
-  <path d="M285 440h385" stroke="#73513A" stroke-width="13" stroke-linecap="round"/>
-  <path d="m380 521 66 65-66 65m131 0h72" stroke="#FFF5DE" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M484 239c-99 77 85 73-7 145" stroke="url(#steam)" stroke-width="34" stroke-linecap="round"/>
-  <path d="M285 799h411" stroke="#C75A2B" stroke-width="24" stroke-linecap="round"/>
+  <!-- Tile: the macOS icon grid (824 x 824, continuous corners). -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#glow)"/>
+  <rect x="103" y="103" width="818" height="818" rx="183" stroke="#FFFFFF" stroke-opacity=".7" stroke-width="6"/>
+  <!-- Steam -->
+  <path d="M452 236c-70 58 58 70-6 150" stroke="url(#steam)" stroke-width="30" stroke-linecap="round"/>
+  <path d="M556 210c-82 68 68 82-6 176" stroke="url(#steam)" stroke-width="30" stroke-linecap="round"/>
+  <g filter="url(#drop)">
+    <!-- Saucer -->
+    <ellipse cx="512" cy="792" rx="300" ry="46" fill="url(#saucer)"/>
+    <ellipse cx="512" cy="782" rx="250" ry="28" fill="#F29B63" opacity=".55"/>
+    <!-- Handle -->
+    <path d="M690 470h34c106 0 106 168 0 168h-40" stroke="#33200F" stroke-width="48" stroke-linecap="round"/>
+    <!-- Cup -->
+    <path d="M276 430h432v186c0 110-64 166-170 166h-92c-106 0-170-56-170-166Z" fill="url(#cup)"/>
+    <path d="M296 446c8 160 30 270 120 312" stroke="url(#shine)" stroke-width="34" stroke-linecap="round"/>
+    <ellipse cx="492" cy="432" rx="216" ry="22" fill="#2A170D"/>
+    <ellipse cx="492" cy="430" rx="200" ry="14" fill="#8A5636"/>
+    <!-- Prompt -->
+    <path d="m392 540 62 58-62 58m124 0h78" stroke="#FFF4E0" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
 </svg>
