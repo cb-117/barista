@@ -34,7 +34,38 @@ func promptChecks() throws {
     precondition(withSaved.first?.agent == "grok" && withSaved.first?.project == "gamma", "Saved hook prompts join the list")
     let mode = (try? FileManager.default.attributesOfItem(atPath: home.appendingPathComponent("prompts.jsonl").path)[.posixPermissions] as? Int) ?? 0
     precondition(mode == 0o600, "Only you can read saved prompts")
-    PromptLog.clearSaved(folder: home)
+    DispatchQueue.concurrentPerform(iterations: 32) { n in
+        PromptLog.save(agent: .cursor, text: "Prompt \(n)", project: nil, folder: home, now: now)
+    }
+    let captured = PromptLog.recent(home: home, savedFolder: home, now: now).filter { $0.agent == "cursor" }
+    precondition(Set(captured.map(\.text)).count == 32, "Concurrent prompt capture keeps complete records")
+    precondition(PromptLog.clearSaved(folder: home))
+    let unrelated = home.appendingPathComponent("other")
+    try Data("unchanged".utf8).write(to: unrelated)
+    try FileManager.default.createSymbolicLink(at: home.appendingPathComponent("prompts.jsonl"), withDestinationURL: unrelated)
+    PromptLog.save(agent: .cursor, text: "sample", project: nil, folder: home)
+    let retained = try Data(contentsOf: unrelated)
+    precondition(retained == Data("unchanged".utf8))
+    precondition(PromptLog.clearSaved(folder: home))
     precondition(PromptLog.recent(days: 30, home: home, savedFolder: home, now: now).count == 2, "Clearing removes saved prompts only")
+    for agent in HookAgent.allCases {
+        precondition(PromptLog.enabled(agent, folder: home))
+        try PromptLog.configure(agent, enabled: false, folder: home)
+        PromptLog.save(agent: agent, text: "not retained", project: nil, folder: home, now: now)
+        precondition(!FileManager.default.fileExists(atPath: home.appendingPathComponent("prompts.jsonl").path))
+        try PromptLog.configure(agent, enabled: true, folder: home)
+    }
+    for i in 0..<243 {
+        PromptLog.save(agent: .copilot, text: "Page \(i)", project: nil, folder: home, now: now.addingTimeInterval(Double(i) - 243))
+    }
+    var feed = PromptFeed(agent: "copilot", home: home, savedFolder: home, now: now)
+    let first = feed.next()
+    precondition(first.count == 100 && first.first?.text == "Page 242" && feed.decodedCount <= 101)
+    PromptLog.save(agent: .copilot, text: "new", project: nil, folder: home, now: now)
+    let second = feed.next(), third = feed.next()
+    precondition(second.count == 100 && third.count == 43 && third.last?.text == "Page 0")
+    precondition(Set((first + second + third).map(\.id)).count == 243 && !feed.hasMore)
+    var filtered = PromptFeed(search: "page 20", home: home, savedFolder: home, now: now)
+    precondition(filtered.next().count == 11)
     print("Passed the prompt check: your prompts only, newest first, with folders.")
 }

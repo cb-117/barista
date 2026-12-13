@@ -1,7 +1,6 @@
 import Foundation
 
-/// The prompts you typed into Claude Code and Codex, read from their own logs on this Mac.
-/// Read-only and on demand: Barista doesn't copy, store, or send them anywhere.
+/// A user-authored prompt from a local transcript or a connected hook.
 public struct Prompt: Identifiable, Sendable, Equatable {
     public let id: String
     /// The HookAgent raw value: claude, codex, cursor, copilot, or grok.
@@ -14,59 +13,59 @@ public struct Prompt: Identifiable, Sendable, Equatable {
 }
 
 public enum PromptLog {
-    /// The newest prompts from the last `days` days, newest first.
-    public static func recent(days: Int = 30, limit: Int = 500, home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                              savedFolder: URL? = nil, now: Date = Date()) -> [Prompt] {
-        let since = now.addingTimeInterval(-Double(days) * 86400)
-        var prompts: [Prompt] = []
-        for file in files(in: home.appendingPathComponent(".claude/projects"), since: since) {
-            prompts += claude(file, since: since)
-        }
-        for file in files(in: home.appendingPathComponent(".codex/sessions"), since: since) {
-            prompts += codex(file, since: since)
-        }
-        prompts += saved(since: since, folder: savedFolder ?? UsageLocations.dataDirectory)
-        return Array(prompts.sorted { $0.date > $1.date }.prefix(limit))
+    public static func recent(days: Int = 30, limit: Int = 100, home: URL? = nil,
+                              savedFolder: URL? = nil, now: Date = Date(), agent: String? = nil, search: String = "") -> [Prompt] {
+        var feed = PromptFeed(days: days, agent: agent, search: search, home: home, savedFolder: savedFolder, now: now)
+        return feed.next(limit: limit)
     }
 
-    // MARK: Saved prompts (Cursor, GitHub Copilot, Grok Build)
-
-    /// Whether hooks save prompts for agents whose logs Barista can't read. Off unless you turn it on.
-    public static var savesPrompts: Bool {
-        get { UserDefaults(suiteName: "com.connorbescos.barista")?.bool(forKey: "savePrompts") ?? false }
-        set { UserDefaults(suiteName: "com.connorbescos.barista")?.set(newValue, forKey: "savePrompts") }
+    private static func policy(_ folder: URL) throws -> [String: Bool] {
+        let file = folder.appendingPathComponent("prompt-settings.json")
+        do { return try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: file)) }
+        catch CocoaError.fileReadNoSuchFile { return [:] }
     }
+
+    public static func enabled(_ agent: HookAgent, folder: URL = UsageLocations.dataDirectory) -> Bool {
+        guard let settings = try? policy(folder) else { return false }
+        if let value = settings[agent.rawValue] { return value }
+        if [.cursor, .copilot, .grok].contains(agent), folder == UsageLocations.dataDirectory,
+           let legacy = UserDefaults(suiteName: "com.connorbescos.barista")?.object(forKey: "savePrompts") as? Bool {
+            return legacy
+        }
+        return true
+    }
+
+    public static func configure(_ agent: HookAgent, enabled: Bool, folder: URL = UsageLocations.dataDirectory) throws {
+        var settings = try policy(folder)
+        settings[agent.rawValue] = enabled
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(settings).write(to: folder.appendingPathComponent("prompt-settings.json"), options: .atomic)
+    }
+
     static func savedURL(_ folder: URL) -> URL { folder.appendingPathComponent("prompts.jsonl") }
 
     /// Appends one prompt from a hook to Barista's own file on this Mac (owner-only permissions).
     public static func save(agent: HookAgent, text: String, project: String?, folder: URL = UsageLocations.dataDirectory, now: Date = Date()) {
-        guard let text = clean(text) else { return }
+        guard enabled(agent, folder: folder), let text = clean(text) else { return }
         let record: [String: Any] = ["agent": agent.rawValue, "date": ISO8601DateFormatter().string(from: now),
                                      "text": String(text.prefix(20_000)), "project": project ?? NSNull()]
         guard var line = try? JSONSerialization.data(withJSONObject: record) else { return }
         line.append(10)
         let url = savedURL(folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        }
-        guard let handle = try? FileHandle(forWritingTo: url) else { return }
-        defer { try? handle.close() }
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: line)
-    }
-
-    static func saved(since: Date, folder: URL) -> [Prompt] {
-        lines(savedURL(folder), markers: [#""agent""#]).enumerated().compactMap { index, record in
-            guard let agent = record["agent"] as? String, let text = record["text"] as? String,
-                  let when = date(record["date"]), when >= since else { return nil }
-            return Prompt(id: "saved-\(index)", agent: agent, text: text, date: when, project: record["project"] as? String)
-        }
+        let fd = open(url.path, O_APPEND | O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+              info.st_nlink == 1, fchmod(fd, 0o600) == 0 else { return }
+        _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
     }
 
     /// Deletes every saved prompt (the agents' own logs are untouched).
-    public static func clearSaved(folder: URL = UsageLocations.dataDirectory) {
-        try? FileManager.default.removeItem(at: savedURL(folder))
+    @discardableResult
+    public static func clearSaved(folder: URL = UsageLocations.dataDirectory) -> Bool {
+        unlink(savedURL(folder).path) == 0 || errno == ENOENT
     }
 
     /// .jsonl files under `root` changed since `since`.
@@ -89,81 +88,10 @@ public enum PromptLog {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter
     }()
-    private static func date(_ value: Any?) -> Date? {
+    static func date(_ value: Any?) -> Date? {
         guard let text = value as? String else { return nil }
         return iso.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     }
-    /// Parses only lines that contain one of `markers` and none of `skip`, found with memmem across the
-    /// whole file rather than splitting it: agent logs are large and mostly tool output.
-    private static func lines(_ url: URL, markers: [String], skip: [String] = []) -> [[String: Any]] {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return [] }
-        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> [[String: Any]] in
-            guard let base = raw.baseAddress else { return [] }
-            let count = raw.count
-            var records: [(Int, [String: Any])] = []
-            var seen = Set<Int>()
-            func contains(_ needle: [UInt8], _ start: Int, _ end: Int) -> Bool {
-                needle.withUnsafeBytes { memmem(base + start, end - start, $0.baseAddress, needle.count) != nil }
-            }
-            let skips = skip.map { Array($0.utf8) }
-            for marker in markers.map({ Array($0.utf8) }) {
-                var from = 0
-                while from < count {
-                    guard let hit = marker.withUnsafeBytes({ memmem(base + from, count - from, $0.baseAddress, marker.count) }) else { break }
-                    let offset = base.distance(to: UnsafeRawPointer(hit))
-                    var start = offset
-                    while start > 0, raw[start - 1] != 10 { start -= 1 }
-                    let rest = memchr(base + offset, 10, count - offset)
-                    let end = rest.map { base.distance(to: UnsafeRawPointer($0)) } ?? count
-                    from = end + 1
-                    guard seen.insert(start).inserted, !skips.contains(where: { contains($0, start, end) }) else { continue }
-                    let line = Data(bytes: base + start, count: end - start)
-                    if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { records.append((start, object)) }
-                }
-            }
-            return records.sorted { $0.0 < $1.0 }.map(\.1)
-        }
-    }
-
-    /// Claude Code: `user` records whose content is your text, not a tool result or a command echo.
-    static func claude(_ url: URL, since: Date) -> [Prompt] {
-        lines(url, markers: [#""type":"user""#], skip: [#""tool_result""#]).compactMap { record in
-            guard record["type"] as? String == "user", record["isMeta"] as? Bool != true,
-                  let when = date(record["timestamp"]), when >= since,
-                  let message = record["message"] as? [String: Any] else { return nil }
-            var text: String?
-            if let string = message["content"] as? String { text = string }
-            else if let parts = message["content"] as? [[String: Any]] {
-                let texts = parts.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
-                if texts.count == parts.count, !texts.isEmpty { text = texts.joined(separator: "\n") }
-            }
-            guard let text = clean(text) else { return nil }
-            let project = (record["cwd"] as? String).map { ($0 as NSString).lastPathComponent }
-            return Prompt(id: record["uuid"] as? String ?? "\(url.lastPathComponent)-\(when.timeIntervalSince1970)",
-                          agent: "claude", text: text, date: when, project: project)
-        }
-    }
-
-    /// Codex: `user` messages, minus the context Codex adds on its own (instructions, environment).
-    static func codex(_ url: URL, since: Date) -> [Prompt] {
-        var cwd: String?
-        var result: [Prompt] = []
-        for (index, record) in lines(url, markers: [#""role":"user""#, #""type":"turn_context""#, #""type":"session_meta""#]).enumerated() {
-            let payload = record["payload"] as? [String: Any] ?? [:]
-            if record["type"] as? String == "turn_context" || record["type"] as? String == "session_meta" {
-                if let folder = payload["cwd"] as? String { cwd = folder }
-            }
-            guard record["type"] as? String == "response_item", payload["type"] as? String == "message",
-                  payload["role"] as? String == "user", let when = date(record["timestamp"]), when >= since,
-                  let parts = payload["content"] as? [[String: Any]] else { continue }
-            let text = parts.filter { $0["type"] as? String == "input_text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
-            guard let text = clean(text) else { continue }
-            result.append(Prompt(id: "\(url.lastPathComponent)-\(index)", agent: "codex", text: text, date: when,
-                                 project: cwd.map { ($0 as NSString).lastPathComponent }))
-        }
-        return result
-    }
-
     /// Drops what the agent wrote itself: tagged context blocks, slash-command echoes, interruptions.
     static func clean(_ text: String?) -> String? {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }

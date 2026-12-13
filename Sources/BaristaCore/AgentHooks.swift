@@ -9,6 +9,9 @@ import Foundation
 public enum HookAgent: String, CaseIterable, Sendable {
     case claude, codex, cursor, copilot, grok
 
+    /// Retain the old identifier for historical records and explicit hook removal.
+    public static let supported: [HookAgent] = [.claude, .codex, .copilot, .grok]
+
     public var displayName: String {
         switch self {
         case .claude: "Claude Code"

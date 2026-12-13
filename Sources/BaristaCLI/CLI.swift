@@ -508,9 +508,8 @@ struct AgentHook {
         let environment = ProcessInfo.processInfo.environment
         if agent == .claude, environment["GROK_HOOK_EVENT"] != nil || environment["GROK_SESSION_ID"] != nil { return }
         var name = eventName ?? event?["hook_event_name"] as? String
-        // Cursor, Copilot, and Grok keep no prompt log Barista can read, so their hooks save it, if you allow it.
-        if PromptLog.savesPrompts, [.cursor, .copilot, .grok].contains(agent), let event,
-           ["beforeSubmitPrompt", "userPromptSubmitted", "UserPromptSubmit"].contains(name ?? ""),
+        // Only the agent's user-submit event can persist prompt text.
+        if agent != .cursor, let event, name == agent.events.first,
            let text = event["prompt"] as? String {
             let folder = ((event["workspace_roots"] as? [Any])?.first as? String) ?? (event["cwd"] as? String)
             PromptLog.save(agent: agent, text: text, project: folder.map { ($0 as NSString).lastPathComponent })
