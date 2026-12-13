@@ -153,7 +153,7 @@ struct MainSidebar: View {
                 .help(navigation.compact ? "Show page names" : "Show icons only")
                 .frame(maxWidth: navigation.compact ? .infinity : nil)
             }
-            .padding(.horizontal, navigation.compact ? 0 : 14).padding(.top, 36).padding(.bottom, 6)
+            .padding(.horizontal, navigation.compact ? 0 : 14).padding(.top, 2).padding(.bottom, 4)
         }
     }
 
@@ -194,17 +194,19 @@ struct MainDetailView: View {
             if navigation.page == .dashboard {
                 DashboardView(runtime: runtime, session: session)
             } else {
-                Form {
-                    Section {
-                        HStack(spacing: 14) {
-                            PageIcon(page: navigation.page, size: 44)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(navigation.page.title).font(.title2.weight(.semibold))
-                                Text(navigation.page.subtitle).foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 4)
+                VStack(spacing: 0) {
+                HStack(spacing: 14) {
+                    PageIcon(page: navigation.page, size: 44)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(navigation.page.title).font(.title2.weight(.semibold))
+                        Text(navigation.page.subtitle).foregroundStyle(.secondary)
                     }
+                    Spacer()
+                }
+                .padding(.horizontal, 20).padding(.top, 22).padding(.bottom, 2)
+                .frame(maxWidth: 660)
+                .frame(maxWidth: .infinity)
+                Form {
                     if let notice = runtime.notice {
                         Section {
                             NoticeBanner(text: notice, actionTitle: runtime.noticePane.map { _ in "Open System Settings" },
@@ -224,6 +226,7 @@ struct MainDetailView: View {
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
+                }
             }
         }
         .tint(CoffeeTheme.accent)

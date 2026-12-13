@@ -117,10 +117,11 @@ struct CoffeePopover: View {
             Circle().fill(session.isActive ? Color.green : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
             Text(session.isActive ? "Awake" : "Resting").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
             Button { runtime.onShowDashboard?() } label: {
-                Label("Open", systemImage: "macwindow").labelStyle(.titleAndIcon).font(.system(size: 11, weight: .semibold))
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(accent.opacity(0.14), in: Capsule())
+                Image(systemName: "arrow.up.forward.app").font(.system(size: 12, weight: .semibold))
+                    .frame(width: 24, height: 22)
+                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
                     .foregroundStyle(accent)
+                    .accessibilityLabel("Open Barista")
             }
             .buttonStyle(.plain)
             .help("Open Barista: Dashboard, Limits, Agents, and Settings")

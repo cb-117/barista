@@ -57,9 +57,6 @@ struct GeneralPage: View {
             PermissionRow(runtime: runtime, title: "Login item", status: loginText,
                           needsAttention: runtime.loginStatus == .needsApproval, pane: .loginItems)
         }
-        Section("Usage & Limits") {
-            Button("Open Usage & Limits…") { runtime.onShowUsage?(.overview) }
-        }
     }
     private var loginText: String {
         switch runtime.loginStatus {
