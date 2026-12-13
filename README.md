@@ -39,7 +39,10 @@ Keep your Mac awake for a timer, until an app quits, or while a command or agent
 - Battery protection: stops awake sessions at 20% while on battery by default, with a configurable cutoff. Your actual work continues; awake sessions do not restart automatically.
 - Launch at login, configurable global shortcut, Option-click quick toggle, optional completion notifications, and saved preferences.
 - A bundled CLI and stdio MCP server. No third-party runtime, API key, cloud account, simulated input, or network listener.
-- **Widgets and Dashboard (Mac):** desktop and Notification Center widgets show awake state, a live countdown, tasks, and limits, with a button to start or stop. The Dashboard window puts your timer, tasks, limits, and today's and this week's usage in one place.
+- **One window (Mac):** Dashboard (timer, CPU, memory, storage, battery, tasks, limits, today and this week), Limits, Projects, History, and Settings in one sidebar window. Click the menu-bar cup to toggle; press and hold for the panel; open Barista again from Finder or Spotlight for the full window.
+- **Widgets (Mac):** desktop and Notification Center widgets show awake state, a live countdown, tasks, and limits, with a button to start or stop. On macOS 26 there's also a Control Center control.
+- **More agents:** Claude Code, Codex, Cursor, GitHub Copilot CLI, and Grok Build connect from Agents.
+- **iPhone and Apple Watch (preview):** `mobile/ios` has an iPhone app with Home and Lock Screen widgets and a Watch app. They show demo data until phone pairing ships; see [docs/plans/2026-12-12-mobile-companion-spec.md](docs/plans/2026-12-12-mobile-companion-spec.md).
 - **Links for Shortcuts and scripts (Mac):** `barista://start?minutes=60`, `barista://stop`, `barista://panel`, `barista://usage`, `barista://settings`, `barista://dashboard`.
 - Automatic updates on Mac and Windows. With update checks enabled, Barista installs the latest stable release once it is 24 hours old, verifies the download, and relaunches with your active sessions. Turn automatic updates off or check now in Settings → Updates.
 
