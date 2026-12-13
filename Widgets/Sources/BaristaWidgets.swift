@@ -13,37 +13,96 @@ struct BaristaWidgetBundle: WidgetBundle {
 
 struct BaristaWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "BaristaStatus", provider: SnapshotProvider()) { entry in
+        AppIntentConfiguration(kind: "BaristaStatus", intent: WidgetOptions.self, provider: SnapshotProvider()) { entry in
             BaristaWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Barista")
-        .description("Whether your Mac is kept awake, what's keeping it awake, and your plan limits.")
+        .description("Choose a metric, agent and period alongside your timer and active tasks.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
+}
+
+enum FocusMetric: String, AppEnum {
+    case status, tokens, cost, active
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Metric"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .status: "Timer and tasks", .tokens: "Tokens", .cost: "Estimated API cost", .active: "Active time"
+    ]
+}
+
+enum FocusAgent: String, AppEnum {
+    case all, claude, codex
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Agent"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .all: "All agents", .claude: "Claude Code", .codex: "Codex"
+    ]
+    var label: String {
+        switch self { case .all: "All"; case .claude: "Claude"; case .codex: "Codex" }
+    }
+}
+
+enum FocusPeriod: String, AppEnum {
+    case today, week, month
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Period"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .today: "Today", .week: "This week", .month: "This month"
+    ]
+    var label: String { UsagePeriod(rawValue: rawValue)?.label ?? "" }
+}
+
+enum CoffeeAccent: String, AppEnum {
+    case espresso, sage, system
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Appearance"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .espresso: "Espresso", .sage: "Sage", .system: "System accent"
+    ]
+}
+
+struct WidgetOptions: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Barista"
+    @Parameter(title: "Main number", default: .status) var metric: FocusMetric
+    @Parameter(title: "Usage and limits", default: .all) var agent: FocusAgent
+    @Parameter(title: "Usage period", default: .today) var period: FocusPeriod
+    @Parameter(title: "Accent", default: .espresso) var accent: CoffeeAccent
+    @Parameter(title: "Show task names", default: false) var names: Bool
 }
 
 struct SnapshotEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetSnapshot?
+    let options: WidgetOptions
 }
 
-struct SnapshotProvider: TimelineProvider {
+struct SnapshotProvider: AppIntentTimelineProvider {
     private var store: WidgetStore? {
         WidgetStore.shared(appGroup: Bundle.main.object(forInfoDictionaryKey: "BaristaAppGroup") as? String)
     }
-    func placeholder(in context: Context) -> SnapshotEntry { SnapshotEntry(date: Date(), snapshot: .preview) }
-    func getSnapshot(in context: Context, completion: @escaping (SnapshotEntry) -> Void) {
-        completion(SnapshotEntry(date: Date(), snapshot: context.isPreview ? .preview : store?.load()))
+
+    func placeholder(in context: Context) -> SnapshotEntry {
+        SnapshotEntry(date: .now, snapshot: .preview, options: WidgetOptions())
     }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<SnapshotEntry>) -> Void) {
-        // The app reloads timelines whenever the snapshot changes; the countdown text updates itself.
-        // Refresh at the next end so a finished timer doesn't linger if the app is gone.
-        let snapshot = store?.load()
+
+    func snapshot(for configuration: WidgetOptions, in context: Context) async -> SnapshotEntry {
+        SnapshotEntry(date: .now, snapshot: context.isPreview ? .preview : store?.load()?.current(at: .now), options: configuration)
+    }
+
+    func timeline(for configuration: WidgetOptions, in context: Context) async -> Timeline<SnapshotEntry> {
         let now = Date()
-        let ends = ([snapshot?.timer?.endsAt] + (snapshot?.tasks.map(\.endsAt) ?? [])).compactMap { $0 }.filter { $0 > now }
-        let next = ends.min() ?? now.addingTimeInterval(30 * 60)
-        completion(Timeline(entries: [SnapshotEntry(date: now, snapshot: snapshot)], policy: .after(next)))
+        let value = store?.load()?.current(at: now)
+        // Queue expiration entries up front. The system may delay a requested reload.
+        var dates: Set<Date> = [now]
+        if let value {
+            if let end = value.timer?.endsAt { dates.insert(end) }
+            dates.formUnion(value.tasks.compactMap(\.endsAt))
+            dates.formUnion(value.limits.compactMap(\.resetsAt))
+            dates.formUnion(value.summaries?.map(\.expiresAt) ?? [])
+        }
+        let entries = dates.filter { $0 >= now }.sorted().map { date in
+            SnapshotEntry(date: date, snapshot: value?.current(at: date), options: configuration)
+        }
+        let refresh = now.addingTimeInterval(1800)
+        return Timeline(entries: entries, policy: .after(min(entries.dropFirst().first?.date ?? refresh, refresh)))
     }
 }
 

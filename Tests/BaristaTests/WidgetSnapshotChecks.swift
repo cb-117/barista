@@ -31,6 +31,16 @@ func widgetSnapshotChecks() throws {
     precondition(busy.tasks.first?.kind == .agent && busy.tasks.last?.kind == .scheduled, "Each task keeps its kind")
     precondition(busy.limits.count == 1 && busy.limits[0].usedPercent == 42 && busy.limits[0].label == "5-hour", "Only plans with data")
 
+    let privateSnapshot = WidgetSnapshot.make(sessions: Array(sessions.dropFirst()), limits: [], now: now, privacy: true)
+    precondition(privateSnapshot.tasks.allSatisfy { !["a", "c", "s"].contains($0.id) && $0.title == "Private task" })
+    precondition(privateSnapshot.current(at: now).awake && privateSnapshot.timer == nil)
+    precondition(!privateSnapshot.current(at: now.addingTimeInterval(7201)).awake)
+    precondition(busy.current(at: now.addingTimeInterval(31)).tasks.count == 1)
+    precondition(busy.current(at: now.addingTimeInterval(3601)).timer == nil)
+    precondition(QuietHours.contains(hour: 23, start: 22, end: 7))
+    precondition(QuietHours.contains(hour: 6, start: 22, end: 7))
+    precondition(!QuietHours.contains(hour: 7, start: 22, end: 7))
+    precondition(!QuietHours.contains(hour: 14, start: 22, end: 7))
     let forever = WidgetSnapshot.make(sessions: [lease("m", .manual, ends: nil)], limits: [], now: now)
     precondition(forever.timer?.indefinite == true && forever.timer?.endsAt == nil, "∞ has no end")
 

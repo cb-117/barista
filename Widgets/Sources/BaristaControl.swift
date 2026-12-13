@@ -8,12 +8,12 @@ import WidgetKit
 struct KeepAwakeControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "BaristaKeepAwake", provider: KeepAwakeValue()) { isOn in
-            ControlWidgetToggle("Keep Awake", isOn: isOn, action: SetKeepAwakeIntent()) { on in
-                Label(on ? "Awake" : "Can sleep", systemImage: on ? "cup.and.saucer.fill" : "cup.and.saucer")
+            ControlWidgetToggle("My timer", isOn: isOn, action: SetKeepAwakeIntent()) { on in
+                Label(on ? "Timer on" : "Timer off", systemImage: on ? "cup.and.saucer.fill" : "cup.and.saucer")
             }
             .tint(Color(red: 0.78, green: 0.35, blue: 0.17))
         }
-        .displayName("Keep Mac Awake")
+        .displayName("Keep Awake Timer")
         .description("Keep your Mac awake for an hour, or stop your timer.")
     }
 }
@@ -23,7 +23,7 @@ struct KeepAwakeValue: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {
         let store = WidgetStore.shared(appGroup: Bundle.main.object(forInfoDictionaryKey: "BaristaAppGroup") as? String)
-        return store?.load()?.timer != nil
+        return store?.load()?.current(at: Date()).timer != nil
     }
 }
 

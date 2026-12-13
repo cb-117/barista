@@ -46,6 +46,22 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         public init(tokens: Int, cost: Double, activeSeconds: Int) { self.tokens = tokens; self.cost = cost; self.activeSeconds = activeSeconds }
     }
 
+    /// Totals only. No project or session identifiers are needed for configurable usage widgets.
+    public struct Summary: Codable, Sendable, Equatable {
+        public let period: String
+        public let agent: String
+        public let tokens: Int?
+        public let cost: Double?
+        public let activeSeconds: Int
+        public let expiresAt: Date
+
+        public init(period: String, agent: String, tokens: Int?, cost: Double?, activeSeconds: Int, expiresAt: Date) {
+            self.period = period; self.agent = agent; self.tokens = tokens; self.cost = cost
+            self.activeSeconds = activeSeconds; self.expiresAt = expiresAt
+        }
+    }
+    public var summaries: [Summary]?
+    public var privacy: Bool?
     public let generatedAt: Date
     public let awake: Bool
     /// Your own timer (the panel's Keep awake), if one is running.
@@ -63,9 +79,23 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         self.generatedAt = generatedAt; self.awake = awake; self.timer = timer; self.tasks = tasks; self.limits = limits; self.today = today
     }
 
+    /// Ignore expired holds even if the app is no longer running to rewrite the snapshot.
+    public func current(at date: Date) -> Self {
+        let liveTimer = timer.flatMap { $0.indefinite || ($0.endsAt ?? .distantPast) > date ? $0 : nil }
+        let liveTasks = tasks.filter { ($0.endsAt ?? .distantFuture) > date }
+        let liveLimits = limits.filter { ($0.resetsAt ?? .distantFuture) > date }
+        var result = Self(generatedAt: generatedAt, awake: liveTimer != nil || !liveTasks.isEmpty,
+                          timer: liveTimer, tasks: liveTasks, limits: liveLimits,
+                          today: Calendar.current.isDate(generatedAt, inSameDayAs: date) ? today : nil)
+        result.summaries = summaries?.filter { $0.expiresAt > date }
+        result.privacy = privacy
+        return result
+    }
+
     /// Equal apart from when it was made.
     public func sameContent(as other: WidgetSnapshot) -> Bool {
         awake == other.awake && timer == other.timer && tasks == other.tasks && limits == other.limits && today == other.today
+            && summaries == other.summaries && privacy == other.privacy
     }
 }
 
