@@ -34,7 +34,10 @@ final class NoPower: PowerAsserting {
                                     diskFree: 140 << 30, diskTotal: 512 << 30, thermal: "nominal", uptime: 30211,
                                     load: [1.1, 1.3, 1.5], cores: 10, gpuPercent: 8)
         let runtime = AppRuntime(preview: (session, report, metrics))
-        if !interactive { try renderPanel(runtime, name: "idle", height: 450) }
+        if !interactive {
+            precondition(!VendorLogo.available, "Use the unbranded screen runner")
+            try renderPanel(runtime, name: "idle", height: 450)
+        }
         for i in 1...4 {
             let lease = try runtime.session.acquire(title: ["Claude Code · workspace-0", "Codex · workspace-1", "Grok Build · workspace-2", "Copilot · workspace-1"][i-1], source: .agent, duration: 3600)
             _ = try runtime.session.heartbeat(id: lease.id, seconds: 3600, progress: Double(i)/5)
@@ -163,10 +166,18 @@ final class NoPower: PowerAsserting {
     }
 
     @MainActor static func renderPanel(_ runtime: AppRuntime, name: String, height: CGFloat) throws {
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let variant = appearance == .aqua ? "light" : "dark"
+            try renderPanel(runtime, name: name + "-" + variant, height: height, appearance: appearance)
+        }
+    }
+
+    @MainActor static func renderPanel(_ runtime: AppRuntime, name: String, height: CGFloat, appearance: NSAppearance.Name) throws {
         let host = NSHostingView(rootView: CoffeePopover(runtime: runtime).background(Color(nsColor: .windowBackgroundColor)))
         let size = host.fittingSize
         precondition(size.width == 360 && size.height == height, "Unexpected panel size \(size)")
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: appearance)
         window.contentView = host
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         window.display()

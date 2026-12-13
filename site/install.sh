@@ -4,8 +4,8 @@
 #   curl -fsSL https://baristatime.app/install.sh | sh
 #
 # Installs the latest Barista (a free, open-source app that keeps the computer awake while
-# timers, commands, and AI agents work), then runs `barista setup`, which connects Claude Code
-# and Codex if they're set up for this user and starts the app.
+# timers, commands, and AI agents work), then runs `barista setup`, which connects supported
+# coding agents found for this user and starts the app.
 #   macOS: Barista.app in Applications. Safe to re-run: an existing install is kept
 #          (Barista updates itself from its menu).
 #   Linux: barista and barista-app in ~/.local/bin, plus an app-menu entry. Re-running updates it.

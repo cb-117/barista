@@ -4,13 +4,15 @@ Barista exposes independent, expiring awake sessions to local agents. Prefer **c
 
 ## Quick setup
 
-Not installed yet? With the user’s OK, run:
+Download the app from the [latest release](https://github.com/cb-117/barista/releases/latest). For a command that only needs to keep the computer awake while it runs, use the bundled CLI without connecting any agents.
 
 ```sh
-curl -fsSL https://baristatime.app/install.sh | sh
+/Applications/Barista.app/Contents/Helpers/barista run --name "Build" -- make
 ```
 
-It installs the latest release to Applications (checked against the release’s SHA-256), connects Claude Code and Codex if they’re set up for this user, and starts Barista. Already installed: run `barista setup` (the CLI is `/Applications/Barista.app/Contents/Helpers/barista`). Codex then needs one manual step from the user: type `/hooks` in Codex and trust Barista’s hooks. A summary for agents is at https://baristatime.app/llms.txt.
+On Mac, open **Agents** to connect Claude Code, Codex, GitHub Copilot CLI or Grok Build individually. Review prompt saving first. Each connected hook saves user submissions locally by default. In **Prompts > Save prompts**, turn off any source to exclude it. MCP access to prompt text is a separate permission and starts off.
+
+The optional installer scripts run `barista setup`, which connects supported agents it finds. Ask before installing or changing hook settings. Review new Codex hooks with `/hooks`. See the [setup summary](https://baristatime.app/llms.txt) for platform differences.
 
 ## Windows and Linux
 
