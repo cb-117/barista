@@ -1,3 +1,4 @@
+import ActivityKit
 import BaristaShared
 import SwiftUI
 import WidgetKit
@@ -6,7 +7,10 @@ private let coffee = Color(red: 0.78, green: 0.35, blue: 0.17)
 
 @main
 struct PhoneWidgetBundle: WidgetBundle {
-    var body: some Widget { ComputerWidget() }
+    var body: some Widget {
+        ComputerWidget()
+        AwakeActivity()
+    }
 }
 
 /// Home Screen and Lock Screen: your computer awake or resting, the countdown, and the busiest limit.
@@ -23,8 +27,7 @@ struct ComputerWidget: Widget {
 
 struct Entry: TimelineEntry {
     let date: Date
-    let snapshot: WidgetSnapshot
-    let sample: Bool
+    let snapshot: WidgetSnapshot?
 }
 
 struct Provider: TimelineProvider {
@@ -32,14 +35,25 @@ struct Provider: TimelineProvider {
     private var stored: WidgetSnapshot? {
         WidgetStore.shared(appGroup: Bundle.main.object(forInfoDictionaryKey: "BaristaAppGroup") as? String)?.load()
     }
-    func placeholder(in context: Context) -> Entry { Entry(date: .now, snapshot: .sample, sample: true) }
+    func placeholder(in context: Context) -> Entry { Entry(date: .now, snapshot: .sample) }
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(Entry(date: .now, snapshot: stored ?? .sample, sample: stored == nil))
+        completion(Entry(date: .now, snapshot: context.isPreview ? .sample : current))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-        let snapshot = stored ?? .sample
-        let next = snapshot.timer?.endsAt.map { max($0, .now.addingTimeInterval(60)) } ?? .now.addingTimeInterval(15 * 60)
-        completion(Timeline(entries: [Entry(date: .now, snapshot: snapshot, sample: stored == nil)], policy: .after(next)))
+        let now = Date()
+        guard let snapshot = current else {
+            completion(Timeline(entries: [Entry(date: now, snapshot: nil)], policy: .after(now.addingTimeInterval(900))))
+            return
+        }
+        let stale = snapshot.generatedAt.addingTimeInterval(120)
+        let end = min(snapshot.timer?.endsAt ?? stale, stale)
+        completion(Timeline(entries: [Entry(date: now, snapshot: snapshot), Entry(date: end, snapshot: nil)], policy: .after(end)))
+    }
+
+    private var current: WidgetSnapshot? {
+        guard let value = stored, abs(value.generatedAt.timeIntervalSinceNow) < 120,
+              value.timer?.endsAt.map({ $0 > Date() }) ?? true else { return nil }
+        return value
     }
 }
 
@@ -57,7 +71,15 @@ struct ComputerWidgetView: View {
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
-        let snapshot = entry.snapshot
+        if let snapshot = entry.snapshot {
+            content(snapshot).privacySensitive()
+        } else {
+            Label("Refresh in Barista", systemImage: "arrow.clockwise")
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ snapshot: WidgetSnapshot) -> some View {
         switch family {
         case .accessoryCircular:
             Gauge(value: progress(snapshot)) {
@@ -68,9 +90,9 @@ struct ComputerWidgetView: View {
             .gaugeStyle(.accessoryCircularCapacity)
         case .accessoryInline:
             if let end = snapshot.timer?.endsAt {
-                Text("☕ Awake · \(end, style: .timer)")
+                Text("Awake · \(end, style: .timer)")
             } else {
-                Text(snapshot.awake ? "☕ Awake" : "☕ Resting")
+                Text(snapshot.awake ? "Awake" : "Resting")
             }
         case .accessoryRectangular:
             VStack(alignment: .leading) {
@@ -120,11 +142,47 @@ struct ComputerWidgetView: View {
             } else {
                 Text("\(snapshot.tasks.count) tasks").font(.title3.weight(.semibold))
             }
-            if entry.sample { Text("Sample").font(.caption2).foregroundStyle(.secondary) }
         }
     }
     private func progress(_ snapshot: WidgetSnapshot) -> Double {
         guard let end = snapshot.timer?.endsAt else { return snapshot.awake ? 1 : 0 }
         return min(1, max(0, end.timeIntervalSinceNow / 3600))
+    }
+}
+
+struct AwakeActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: TimerActivity.self) { context in
+            HStack {
+                Label("Barista", systemImage: "cup.and.saucer.fill").foregroundStyle(coffee)
+                Spacer()
+                details(context)
+            }
+            .padding().privacySensitive()
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    Label("Barista", systemImage: "cup.and.saucer.fill").foregroundStyle(coffee)
+                }
+                DynamicIslandExpandedRegion(.trailing) { details(context) }
+            } compactLeading: {
+                Image(systemName: "cup.and.saucer.fill").foregroundStyle(coffee)
+            } compactTrailing: {
+                if context.isStale { Image(systemName: "arrow.clockwise") }
+                else if let end = context.state.endsAt {
+                    Text(end, style: .timer).monospacedDigit().frame(maxWidth: 62)
+                } else { Text("\(context.state.tasks)") }
+            } minimal: {
+                Image(systemName: context.isStale ? "arrow.clockwise" : "cup.and.saucer.fill")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func details(_ context: ActivityViewContext<TimerActivity>) -> some View {
+        if context.isStale { Text("Refresh in Barista") }
+        else if let end = context.state.endsAt { Text(end, style: .timer).monospacedDigit() }
+        else if context.state.tasks > 0 { Text("\(context.state.tasks) tasks") }
+        else { Text("Until stopped") }
     }
 }

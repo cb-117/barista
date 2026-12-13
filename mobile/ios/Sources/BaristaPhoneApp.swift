@@ -2,22 +2,23 @@ import BaristaShared
 import SwiftUI
 
 let coffee = Color(red: 0.78, green: 0.35, blue: 0.17)
-let espresso = Color(red: 0.07, green: 0.05, blue: 0.04)
+let espresso = Color(uiColor: .systemGroupedBackground)
 
 @main
 struct BaristaPhoneApp: App {
-    @State private var store = CompanionStore()
+    @UIApplicationDelegateAdaptor(PushDelegate.self) private var delegate
+    @State private var store = PushDelegate.store
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(store)
-                .preferredColorScheme(.dark)
                 .tint(coffee)
         }
     }
 }
 
 struct RootView: View {
+    @Environment(\.scenePhase) private var phase
     @Environment(CompanionStore.self) private var store
     var body: some View {
         TabView {
@@ -25,9 +26,28 @@ struct RootView: View {
             Tab("Limits", systemImage: "gauge.with.dots.needle.50percent") { NavigationStack { LimitsView() } }
             Tab("Computers", systemImage: "laptopcomputer.and.iphone") { NavigationStack { ComputersView() } }
         }
+        .alert("Barista", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+            Button("OK") { store.error = nil }
+        } message: { Text(store.error ?? "") }
+        .confirmationDialog("Timer request from Apple Watch", isPresented: Binding(
+            get: { store.watchDate != nil }, set: { if !$0 { store.watchDate = nil } })) {
+            if let date = store.watchDate, let selected = store.selected, selected.snapshot?.generatedAt == date {
+                let starting = selected.snapshot?.timer == nil
+                Button(starting ? "Start one hour on \(selected.name)" : "Stop timer on \(selected.name)") {
+                    Task {
+                        guard store.selected?.snapshot?.generatedAt == date else { return }
+                        await store.send(starting ? .start(minutes: 60) : .stopTimer)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .task {
+            if store.wakeID != nil { UIApplication.shared.registerForRemoteNotifications() }
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
             await store.refresh()
-            // Status every 15 seconds while open; push notifications cover the rest (see the spec).
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
                 await store.refresh()
@@ -41,25 +61,61 @@ struct RootView: View {
 struct NowView: View {
     @Environment(CompanionStore.self) private var store
     @State private var minutes = 60
+    @State private var confirmStop = false
 
     var body: some View {
         ScrollView {
             VStack(spacing: 22) {
-                if store.isDemo { DemoBanner() }
                 if let computer = store.selected {
                     ComputerHeader(computer: computer)
-                    BrewRing(snapshot: computer.snapshot, minutes: minutes,
-                             start: { Task { await store.send(.start(seconds: minutes == 0 ? nil : TimeInterval(minutes * 60))) } },
-                             stop: { Task { await store.send(.stop) } })
-                    if computer.snapshot?.timer == nil {
-                        DurationPicker(minutes: $minutes)
-                    } else if computer.snapshot?.timer?.indefinite == false {
-                        HStack {
-                            pill("+15 min") { addMinutes(15, computer) }
-                            pill("+1 hour") { addMinutes(60, computer) }
+                    if let snapshot = computer.snapshot, let state = computer.state {
+                        if let battery = state.battery {
+                            Label("Battery \(battery)%", systemImage: "battery.75percent")
                         }
+                        if state.control {
+                            Group {
+                                BrewRing(snapshot: snapshot, minutes: minutes,
+                                         start: { Task { await store.send(.start(minutes: minutes)) } },
+                                         stop: { Task { await store.send(.stopTimer) } })
+                                if snapshot.timer == nil {
+                                    DurationPicker(minutes: $minutes)
+                                } else if snapshot.timer?.indefinite == false {
+                                    HStack {
+                                        pill("+15 min") { Task { await store.send(.extend(minutes: 15)) } }
+                                        pill("+30 min") { Task { await store.send(.extend(minutes: 30)) } }
+                                        pill("+1 hour") { Task { await store.send(.extend(minutes: 60)) } }
+                                    }
+                                }
+                            }.disabled(store.busy)
+                        } else {
+                            if let end = snapshot.timer?.endsAt { Text(end, style: .timer).font(.largeTitle).monospacedDigit() }
+                            Text("Read only. Enable controls on your computer to manage timers.").font(.callout)
+                        }
+                        TasksCard(tasks: snapshot.tasks)
+                        if state.control && snapshot.awake {
+                            Button("Stop all awake sessions…", role: .destructive) { confirmStop = true }
+                                .disabled(store.busy)
+                                .confirmationDialog("Stop all awake sessions? Work keeps running.", isPresented: $confirmStop) {
+                                    Button("Stop all", role: .destructive) { Task { await store.send(.stopAll) } }
+                                }
+                        }
+                        if !state.history.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Recent sessions").font(.headline)
+                                ForEach(state.history.indices, id: \.self) { index in
+                                    let entry = state.history[index]
+                                    HStack {
+                                        Text(entry.reason)
+                                        Spacer()
+                                        Text(entry.ended, style: .relative).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        ContentUnavailableView("Status unavailable", systemImage: "wifi.slash",
+                            description: Text("Check the relay and computer. Pull down to refresh."))
                     }
-                    TasksCard(tasks: computer.snapshot?.tasks ?? [])
                 } else {
                     ContentUnavailableView("No computers yet", systemImage: "laptopcomputer.slash",
                                            description: Text("Pair a computer from the Computers tab."))
@@ -72,26 +128,12 @@ struct NowView: View {
         .refreshable { await store.refresh() }
     }
 
-    private func addMinutes(_ extra: Int, _ computer: Computer) {
-        let left = computer.snapshot?.timer?.endsAt.map { max(0, $0.timeIntervalSinceNow) } ?? 0
-        Task { await store.send(.start(seconds: left + TimeInterval(extra * 60))) }
-    }
     private func pill(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 16).padding(.vertical, 8)
             .background(coffee.opacity(0.18), in: Capsule())
             .foregroundStyle(coffee)
-    }
-}
-
-struct DemoBanner: View {
-    var body: some View {
-        Label("Demo data. Pair a computer to see yours.", systemImage: "sparkles")
-            .font(.footnote).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -178,7 +220,7 @@ struct DurationPicker: View {
                 Button(label) { minutes = value }
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(minutes == value ? coffee.opacity(0.22) : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                    .background(minutes == value ? coffee.opacity(0.22) : .secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(minutes == value ? coffee : .clear, lineWidth: 1.5))
                     .foregroundStyle(minutes == value ? coffee : .primary)
             }
@@ -187,6 +229,7 @@ struct DurationPicker: View {
 }
 
 struct TasksCard: View {
+    @Environment(CompanionStore.self) private var store
     let tasks: [WidgetSnapshot.Task]
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -201,12 +244,17 @@ struct TasksCard: View {
                         Text(task.title)
                         if let progress = task.progress { ProgressView(value: progress) }
                     }
+                    if store.selected?.state?.control == true {
+                        Spacer()
+                        Button("Stop hold") { Task { await store.send(.stopTask(id: task.id)) } }
+                            .font(.caption).disabled(store.busy)
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
     }
     private func symbol(_ kind: WidgetSnapshot.TaskKind) -> String {
         switch kind {
@@ -227,7 +275,7 @@ struct LimitsView: View {
             let limits = store.selected?.snapshot?.limits ?? []
             if limits.isEmpty {
                 ContentUnavailableView("No limits yet", systemImage: "gauge.with.dots.needle.0percent",
-                                       description: Text("Connect Claude Code or Codex in Barista on your computer."))
+                                       description: Text("Enable usage sharing on your computer, then refresh."))
             }
             ForEach(limits) { limit in
                 VStack(alignment: .leading, spacing: 6) {
@@ -246,6 +294,17 @@ struct LimitsView: View {
                 }
                 .padding(.vertical, 4)
             }
+            if let selected = store.selected, selected.online, let usage = selected.state?.usage, !usage.isEmpty {
+                Section("Usage · API price estimates") {
+                    ForEach(usage.indices, id: \.self) { index in
+                        let row = usage[index]
+                        LabeledContent("\(row.period) · \(row.agent)") {
+                            Text("\(row.tokens) tokens · \(row.cost?.formatted(.currency(code: "USD")) ?? "No price")")
+                                .monospacedDigit()
+                        }
+                    }
+                }
+            }
         }
         .navigationTitle("Limits")
         .refreshable { await store.refresh() }
@@ -257,16 +316,18 @@ struct LimitsView: View {
 struct ComputersView: View {
     @Environment(CompanionStore.self) private var store
     @State private var pairing = false
+    @State private var removal: String?
     var body: some View {
         @Bindable var store = store
         List {
             Section {
                 ForEach(store.computers) { computer in
-                    Button { store.selectedID = computer.id } label: {
+                    Button { Task { await store.select(computer.id) } } label: {
                         HStack {
                             Image(systemName: computer.symbol).frame(width: 28)
                             VStack(alignment: .leading) {
                                 Text(computer.name)
+                                Text(computer.id.prefix(6)).font(.caption2).foregroundStyle(.secondary)
                                 Text(computer.online ? (computer.snapshot?.awake == true ? "Awake" : "Can sleep") : "Offline")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
@@ -275,7 +336,26 @@ struct ComputersView: View {
                         }
                     }
                     .foregroundStyle(.primary)
+                    .swipeActions {
+                        Button("Forget", role: .destructive) { removal = computer.id }
+                    }
                 }
+            }.disabled(store.busy)
+            Section {
+                if let selected = store.selected, selected.state?.platform == "mac" || store.wakeID == selected.id {
+                    Toggle("Background refresh for \(selected.name)", isOn: Binding(
+                        get: { store.wakeID == selected.id }, set: { value in Task { await store.optIn(value) } })).disabled(store.busy)
+                    Text("Optional. Shares this phone’s push token with the selected computer, its relay and Apple. Requires an operator-approved relay.").font(.caption)
+                    if let fingerprint = store.fingerprint, store.wakeID == selected.id {
+                        Text("Relay allowlist fingerprint").font(.caption)
+                        Text(fingerprint).font(.caption2.monospaced()).textSelection(.enabled).privacySensitive()
+                    }
+                }
+                Toggle("Live Activity for active sessions", isOn: $store.live)
+                Toggle("Session and limit alerts", isOn: Binding(get: { store.alerts }, set: { value in
+                    Task { await store.setAlerts(value) }
+                }))
+                Text("Changes are detected while Barista is open. Timer reminders use the last known end time.").font(.caption)
             }
             Section {
                 Button { pairing = true } label: { Label("Pair a computer", systemImage: "qrcode.viewfinder") }
@@ -284,20 +364,12 @@ struct ComputersView: View {
             }
         }
         .navigationTitle("Computers")
-        .sheet(isPresented: $pairing) { PairingView() }
-    }
-}
-
-struct PairingView: View {
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            ContentUnavailableView {
-                Label("Pairing is coming", systemImage: "qrcode")
-            } description: {
-                Text("Barista on your computer doesn't offer phone pairing yet. It needs an encrypted relay so your computer never opens a network port. Until then, this app shows demo data.")
-            }
-            .toolbar { Button("Done") { dismiss() } }
+        .confirmationDialog("Forget this computer? Remove this phone on the computer to revoke access.",
+                            isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } })) {
+            Button("Forget", role: .destructive) { if let removal { Task { await store.remove(removal) } } }
+        } message: {
+            Text("Barista will try to clear background refresh first. If the computer is offline, its route can remain active for up to 24 hours.")
         }
+        .sheet(isPresented: $pairing) { PairingView() }
     }
 }
