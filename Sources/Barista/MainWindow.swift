@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Every page in the main window's sidebar, in order (⌘1 is the first).
 enum MainPage: String, CaseIterable, Identifiable {
-    case dashboard, limits, spend, projects, history, prompts
+    case dashboard, mac, limits, spend, projects, history, prompts
     case general, agents, schedule, notifications, battery, updates, about
     var id: String { rawValue }
 
@@ -28,6 +28,7 @@ enum MainPage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .dashboard: "Dashboard"
+        case .mac: "Mac"
         case .limits: "Limits"
         case .spend: "Spend"
         case .prompts: "Prompts"
@@ -45,6 +46,7 @@ enum MainPage: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .dashboard: "square.grid.2x2.fill"
+        case .mac: "laptopcomputer"
         case .limits: "gauge.with.dots.needle.67percent"
         case .spend: "dollarsign.circle.fill"
         case .prompts: "text.bubble.fill"
@@ -63,6 +65,7 @@ enum MainPage: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .dashboard: CoffeeTheme.accent
+        case .mac: .gray
         case .limits: .orange
         case .spend: .mint
         case .prompts: .cyan
@@ -81,6 +84,7 @@ enum MainPage: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .dashboard: "Your timer, what’s keeping your Mac awake, and today at a glance."
+        case .mac: "CPU, GPU, memory, network, storage, and battery, live."
         case .limits: "How much of each plan you’ve used, and when it resets."
         case .spend: "Estimated cost and tokens by agent, day, and model."
         case .prompts: "What you asked your agents, from their logs on this Mac."
@@ -95,7 +99,7 @@ enum MainPage: String, CaseIterable, Identifiable {
         case .about: "Version, support, and recent sessions."
         }
     }
-    static let overview: [MainPage] = [.dashboard]
+    static let overview: [MainPage] = [.dashboard, .mac]
     static let usage: [MainPage] = [.limits, .spend, .projects, .history, .prompts]
     static let settings: [MainPage] = [.general, .agents, .schedule, .notifications, .battery, .updates, .about]
 }
@@ -201,6 +205,8 @@ struct MainDetailView: View {
         Group {
             if navigation.page == .dashboard {
                 DashboardView(runtime: runtime, session: session)
+            } else if navigation.page == .mac {
+                SystemView(runtime: runtime)
             } else if navigation.page == .prompts {
                 if #available(macOS 14.0, *) { PromptsView() } else { Text("Prompts needs macOS 14 or later.").foregroundStyle(.secondary) }
             } else if navigation.page == .spend {

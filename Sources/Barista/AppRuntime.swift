@@ -36,7 +36,11 @@ final class AppRuntime: ObservableObject {
     @Published var showCountdown: Bool { didSet { defaults.set(showCountdown, forKey: "showCountdown"); onAppearanceChange?() } }
     /// Left-clicking the menu-bar cup turns keeping awake on and off instead of opening the panel.
     /// CPU, memory, disk, and battery, sampled every 3 seconds while the panel or main window is open.
-    @Published private(set) var metrics: SystemMetrics?
+    @Published private(set) var metrics: SystemMetrics? {
+        didSet { if let metrics { metricsHistory = Array((metricsHistory + [MetricsSample(date: Date(), metrics: metrics)]).suffix(120)) } }
+    }
+    /// The last 6 minutes of samples, for the Mac page's charts.
+    @Published private(set) var metricsHistory: [MetricsSample] = []
     private let monitor = SystemMonitor()
     private var metricsTimer: Timer?
     private var metricsViewers = 0
@@ -1017,4 +1021,10 @@ final class AppRuntime: ObservableObject {
         let identifier = completion.reason == .batteryLow ? "battery-protection" : completion.id
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     }
+}
+
+struct MetricsSample: Identifiable {
+    let date: Date
+    let metrics: SystemMetrics
+    var id: Date { date }
 }

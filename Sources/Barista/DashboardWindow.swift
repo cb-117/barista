@@ -21,9 +21,7 @@ struct DashboardView: View {
                     totalsCard(.today)
                     totalsCard(.week)
                 }
-                if let days = runtime.usage?.dailyActiveSeconds(days: 7), days.contains(where: { $0.seconds > 0 }) {
-                    WeekSparkline(days: days, accent: accent) { runtime.onShowUsage?(.history) }
-                }
+                ActivityHeatMap(report: runtime.usage) { runtime.onShowUsage?(.history) }
             }
             .padding(24)
             .frame(maxWidth: 980)

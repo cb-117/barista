@@ -27,6 +27,7 @@ struct InsightsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 } else if let period {
                     header(period)
+                    ActivityHeatMap(report: runtime.usage, weeks: 52) { showTab(.history) }
                     totals(period)
                     tokensByType(period)
                     breakdown(period)
