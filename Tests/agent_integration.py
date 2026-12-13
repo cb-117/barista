@@ -347,9 +347,22 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
             configure('install')
             configure('uninstall')
             assert not settings.exists()
-        subprocess.run([str(cli), 'hook', '--socket', path, '--no-launch'], check=True,
-                       input=json.dumps({'session_id': 'shared', 'hook_event_name': 'UserPromptSubmit', 'cwd': '/tmp/my-project'}),
-                       text=True, timeout=10, env={**isolated, 'GROK_SESSION_ID': 'shared'})
+        def claude_in_grok(event, **environment):
+            payload = {'session_id': 'shared', 'hook_event_name': event, 'cwd': '/tmp/my-project'}
+            result = subprocess.run([str(cli), 'hook', '--socket', path, '--no-launch'], check=True,
+                                    input=json.dumps(payload), capture_output=True, text=True, timeout=10,
+                                    env={**isolated, 'GROK_SESSION_ID': '', 'GROK_HOOK_EVENT': '', **environment})
+            assert result.stdout == result.stderr == ''
+        claude_in_grok('UserPromptSubmit', GROK_SESSION_ID='shared')
+        assert not claude_sessions()
+        claude_in_grok('UserPromptSubmit', GROK_HOOK_EVENT='UserPromptSubmit')
+        assert not claude_sessions()
+        claude_in_grok('UserPromptSubmit', GROK_SESSION_ID='parent')
+        [nested] = claude_sessions()
+        claude_in_grok('PreToolUse', GROK_SESSION_ID='parent', GROK_HOOK_EVENT='UserPromptSubmit')
+        [renewed] = claude_sessions()
+        assert nested['id'] == renewed['id'] and renewed['message'] == 'Working'
+        claude_in_grok('SessionEnd', GROK_SESSION_ID='parent')
         assert not claude_sessions()
         for file in Path(temporary).rglob('*'):
             if file.is_file():

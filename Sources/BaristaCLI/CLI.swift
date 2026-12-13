@@ -503,9 +503,15 @@ struct AgentHook {
         // Read everything: a large tool input or output cut short would fail to parse and skip the renewal.
         let input = FileHandle.standardInput.readDataToEndOfFile()
         let event = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any]
-        // Grok also invokes Claude hooks. Only its own hook should manage the lease.
-        let environment = ProcessInfo.processInfo.environment
-        if agent == .claude, environment["GROK_HOOK_EVENT"] != nil || environment["GROK_SESSION_ID"] != nil { return }
+        // Grok invokes Claude hooks too. A nested Claude process can inherit Grok's environment.
+        if agent == .claude {
+            let environment = ProcessInfo.processInfo.environment
+            if let grokID = environment["GROK_SESSION_ID"], !grokID.isEmpty {
+                if event?["session_id"] as? String == grokID { return }
+            } else if let hook = environment["GROK_HOOK_EVENT"], !hook.isEmpty {
+                return
+            }
+        }
         var name = event?["hook_event_name"] as? String
         if agent == .copilot {
             switch eventName {

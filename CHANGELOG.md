@@ -9,6 +9,10 @@ new version and date, and start a fresh **Unreleased** section above it.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-13
+
+- Fixed a regression on Mac, Windows, and Linux where Claude Code could fail to keep the computer awake when launched from a different Grok session. Grok’s own hooks still avoid duplicate sessions.
+
 ## [0.1.3] - 2026-12-13
 
 - Manage sessions, usage, and settings together in the Mac dashboard, Windows panel, or Linux tray.
