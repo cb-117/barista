@@ -31,7 +31,7 @@ impl Options {
             arguments.truncate(separator);
         }
         const BOOLEAN: [&str; 5] = ["--json", "--display", "--all", "--no-launch", "--no-open"];
-        const VALUES: [&str; 14] = [
+        const VALUES: [&str; 15] = [
             "--socket",
             "--name",
             "--minutes",
@@ -43,6 +43,7 @@ impl Options {
             "--message",
             "--settings",
             "--agent",
+            "--event",
             "--period",
             "--chain",
             "--output",
@@ -181,7 +182,7 @@ fn run(arguments: Vec<String>) -> Result<i32> {
         }
         "hook" => {
             // Called by agent hooks: never fail the agent, never write to stdout (except Codex's Stop).
-            let _ = options.validate(&["--agent"], &[], 0);
+            let _ = options.validate(&["--agent", "--event"], &[], 0);
             let agent = options
                 .values
                 .get("--agent")
@@ -191,6 +192,7 @@ fn run(arguments: Vec<String>) -> Result<i32> {
                 socket_path: options.socket(),
                 no_launch: options.flags.contains("--no-launch"),
                 agent,
+                event_name: options.values.get("--event").cloned(),
             }
             .run();
             return Ok(0);
@@ -198,10 +200,12 @@ fn run(arguments: Vec<String>) -> Result<i32> {
         "setup" => {
             // One step for people and agents: connect every coding agent found, then start Barista.
             options.validate(&["--agent"], &[], 0)?;
-            let agents: Vec<HookAgent> = match options.values.get("--agent") {
-                Some(name) => vec![HookAgent::parse(name).ok_or_else(|| CoffeeError::msg("--agent must be claude, codex, or cursor."))?],
-                None => HookAgent::ALL.into_iter().filter(|a| a.is_installed()).collect(),
-            };
+            let agents: Vec<HookAgent> =
+                match options.values.get("--agent") {
+                    Some(name) => vec![HookAgent::parse(name)
+                        .ok_or_else(|| CoffeeError::msg("--agent must be claude, codex, cursor, copilot, or grok."))?],
+                    None => HookAgent::ALL.into_iter().filter(|a| a.is_installed()).collect(),
+                };
             for agent in &agents {
                 hooks::install(&cli_path(), *agent, None)?;
                 println!("Connected {} ({})", agent.display_name(), agent.default_settings().display());
@@ -212,7 +216,7 @@ fn run(arguments: Vec<String>) -> Result<i32> {
                 }
             }
             if agents.is_empty() {
-                println!("No Claude Code, Codex, or Cursor setup found for this user. Run barista setup again after using one of them.");
+                println!("No supported agent setup found for this user. Run barista setup again after using one of them.");
             }
             let state = connection.send(&ControlRequest::new(ControlAction::Status))?.state;
             let version = state.map(|s| s.version).unwrap_or_else(|| VERSION.to_string());
@@ -260,7 +264,7 @@ fn run(arguments: Vec<String>) -> Result<i32> {
         "hooks" => {
             options.validate(&["--settings", "--agent"], &[], 1)?;
             let agent = HookAgent::parse(options.values.get("--agent").map_or("claude", String::as_str))
-                .ok_or_else(|| CoffeeError::msg("--agent must be claude, codex, or cursor."))?;
+                .ok_or_else(|| CoffeeError::msg("--agent must be claude, codex, cursor, copilot, or grok."))?;
             let settings = options.values.get("--settings").map(PathBuf::from);
             let url = settings.clone().unwrap_or_else(|| agent.default_settings());
             match options.positionals[0].as_str() {
@@ -294,7 +298,7 @@ fn run(arguments: Vec<String>) -> Result<i32> {
                 }
                 _ => {
                     return Err(CoffeeError::msg(
-                        "Use: barista hooks install|uninstall|status [--agent claude|codex|cursor] [--settings PATH]",
+                        "Use: barista hooks install|uninstall|status [--agent claude|codex|cursor|copilot|grok] [--settings PATH]",
                     ))
                 }
             }
@@ -780,8 +784,8 @@ barista report [--period today|week|month|all] [--output PATH] [--no-open] [--js
 barista statusline [install|uninstall|status] [--settings PATH]
 barista limits refresh [--agent claude|codex] [--json]
 barista mcp
-barista hooks install|uninstall|status [--agent claude|codex|cursor] [--settings PATH]
-barista setup [--agent claude|codex|cursor]
+barista hooks install|uninstall|status [--agent claude|codex|cursor|copilot|grok] [--settings PATH]
+barista setup [--agent claude|codex|cursor|copilot|grok]
 barista version
 
 Agent sessions default to screen-off-friendly, expire after 5 minutes without renewal,
@@ -790,10 +794,10 @@ run renews automatically while its command runs, preserves output/exit code,
 and releases its own session on completion. Other sessions remain active.
 Stopping a session never terminates the underlying command.
 
-setup connects every agent it finds (Claude Code, Codex, Cursor) and starts Barista.
-hooks install connects Claude Code (or Codex with --agent codex, which then asks you to
-trust the hooks once with /hooks, or Cursor with --agent cursor): prompts start a session,
-tool calls renew it, and the session ends when the agent finishes its turn or exits.
+setup connects every agent it finds (Claude Code, Codex, Cursor, GitHub Copilot CLI, Grok Build) and starts Barista.
+hooks install defaults to Claude Code. Use --agent to select another agent.
+In Codex, trust the hooks once with /hooks. Tasks start a session, tool calls renew
+it, and the session ends when the agent finishes or exits. Barista ignores prompt text.
 
 usage reports sessions and tokens for Claude Code and Codex (from their local logs) and
 Cursor turns (recorded by its hooks) for today, this week, and this month, with costs

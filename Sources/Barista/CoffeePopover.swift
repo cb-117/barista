@@ -208,9 +208,14 @@ struct CoffeePopover: View {
                 ProgressView(value: session.progress)
                 HStack {
                     Text("Until \(end.formatted(date: .omitted, time: .shortened))").font(.system(size: 11)).foregroundStyle(.secondary)
+                        .lineLimit(1)
                     Spacer()
                     Button { session.addTime(900) } label: { Label("15 min", systemImage: "plus").font(.system(size: 11, weight: .semibold)) }
                         .buttonStyle(.plain).foregroundStyle(accent).accessibilityLabel("Add 15 minutes")
+                        .disabled(!session.canAddTime(900))
+                    Button { session.addTime(3600) } label: { Label("1 hr", systemImage: "plus").font(.system(size: 11, weight: .semibold)) }
+                        .buttonStyle(.plain).foregroundStyle(accent).accessibilityLabel("Add 1 hour")
+                        .disabled(!session.canAddTime(3600))
                 }
             } else {
                 Text("Until you stop it").font(.system(size: 11)).foregroundStyle(.secondary)

@@ -91,6 +91,8 @@ struct CoffeeSettingsView: View {
                 agentRow(.claude)
                 agentRow(.codex)
                 agentRow(.cursor)
+                agentRow(.copilot)
+                agentRow(.grok)
                 Toggle(isOn: $runtime.claudeAccountLimits) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Show Claude plan limits from your Claude account")
@@ -204,7 +206,7 @@ struct CoffeeSettingsView: View {
         .formStyle(.grouped)
         .onAppear { runtime.refreshPermissions() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in runtime.refreshPermissions() }
-        .frame(width: 460, height: 760)
+        .frame(minWidth: 460, maxWidth: .infinity, minHeight: 400, maxHeight: .infinity)
         .tint(CoffeeTheme.accent)
         .onAppear { runtime.refreshAgentStatus() }
     }
@@ -239,6 +241,9 @@ struct CoffeeSettingsView: View {
         case (.cursor, .connected): "Awake while Cursor’s agent works, and its turns appear under Usage."
         case (.cursor, .disconnected): "Adds hooks to ~/.cursor/hooks.json. Cursor picks them up on its own."
         case (.cursor, .notFound): "Cursor isn’t set up for this user."
+        case (.copilot, .connected), (.grok, .connected): "Keeps your Mac awake during CLI tasks. No prompt text is saved."
+        case (.copilot, .disconnected), (.grok, .disconnected): "Adds lifecycle hooks to \(agent.defaultSettingsURL.path)."
+        case (.copilot, .notFound), (.grok, .notFound): "\(agent.displayName) isn’t set up for this user."
         case (.claude, .notFound): "Claude Code isn’t installed for this user."
         case (.codex, .notFound): "Codex isn’t set up for this user. Open Codex in ChatGPT once, then connect."
         }
@@ -303,6 +308,14 @@ struct ScheduleRuleEditor: View {
                 }
             }
             HStack {
+                Menu("Preset") {
+                    ForEach(ScheduleRule.presets, id: \.name) { preset in
+                        Button(preset.name) {
+                            let hours = preset.rules[0]
+                            rule = ScheduleRule(id: rule.id, days: hours.days, start: hours.start, end: hours.end)
+                        }
+                    }
+                }.fixedSize()
                 DatePicker("From", selection: time($rule.start), displayedComponents: .hourAndMinute)
                 DatePicker("to", selection: time($rule.end), displayedComponents: .hourAndMinute)
             }
@@ -325,27 +338,5 @@ struct ScheduleRuleEditor: View {
             let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
             minutes.wrappedValue = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
         }
-    }
-}
-
-/// A plain window for Settings; this is a menu-bar app with no SwiftUI App scene.
-@MainActor
-final class SettingsWindowController {
-    private var window: NSWindow?
-    private let runtime: AppRuntime
-    init(runtime: AppRuntime) { self.runtime = runtime }
-
-    func show() {
-        if window == nil {
-            let controller = NSHostingController(rootView: CoffeeSettingsView(runtime: runtime, session: runtime.session))
-            let window = NSWindow(contentViewController: controller)
-            window.title = "Barista Settings"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
-            window.center()
-            self.window = window
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
     }
 }

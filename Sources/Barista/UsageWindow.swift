@@ -10,6 +10,7 @@ struct UsageView: View {
 
     var body: some View {
         Form {
+            DashboardSessions(runtime: runtime, session: runtime.session)
             Section {
                 if let limits = runtime.usage?.limits {
                     ForEach(limits, id: \.agent) { plan in limitRow(plan) }
@@ -244,5 +245,52 @@ private struct LimitBar: View {
         }
         .frame(height: 6)
         .padding(.vertical, 3)
+    }
+}
+
+/// Keep live timer updates local to the session controls.
+private struct DashboardSessions: View {
+    @ObservedObject var runtime: AppRuntime
+    @ObservedObject var session: AwakeSession
+
+    var body: some View {
+        Section {
+            HStack {
+                Label(session.isActive ? "Keeping awake" : "Resting",
+                      systemImage: session.isActive ? "cup.and.saucer.fill" : "cup.and.saucer")
+                    .font(.headline)
+                Spacer()
+                if let timer = session.manualSession {
+                    if timer.expiresAt != nil {
+                        Text(session.menuBarCountdown).monospacedDigit()
+                        Button("+15 min") { session.addTime(900) }.disabled(!session.canAddTime(900))
+                        Button("+1 hr") { session.addTime(3600) }.disabled(!session.canAddTime(3600))
+                    } else {
+                        Text("Until stopped")
+                    }
+                    Button("Stop timer") { session.stopManual() }
+                } else {
+                    ForEach(BrewDuration.quick, id: \.rawValue) { duration in
+                        Button(duration.rawValue) { runtime.startManual(seconds: duration.quickSeconds) }
+                            .disabled(session.batteryBlocked)
+                            .accessibilityLabel(duration.accessibilityName)
+                    }
+                }
+            }
+            if session.batteryBlocked {
+                Text("Connect power or charge above \(session.batteryThreshold)% to start.").foregroundStyle(.secondary)
+            }
+            if let error = session.error { Text(error).foregroundStyle(.red) }
+            ForEach(session.sessions.filter { $0.source != .manual }, id: \.id) { lease in
+                TaskRow(lease: lease, session: session)
+            }
+            if let summary = runtime.scheduleSummary {
+                HStack {
+                    Label(summary.text, systemImage: "calendar")
+                    Spacer()
+                    if summary.paused { Button("Resume now") { runtime.resumeSchedule() } }
+                }
+            }
+        } header: { Text("Sessions") }
     }
 }

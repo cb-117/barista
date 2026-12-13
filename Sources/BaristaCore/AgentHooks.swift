@@ -4,14 +4,18 @@ import Foundation
 /// Coding agents Barista can connect to with lifecycle hooks.
 /// Claude Code and Codex share one hook file shape: event → [{matcher?, hooks: [{type: "command", command, timeout}]}].
 /// Cursor lists entries directly: {"version": 1, "hooks": {event → [{command, timeout}]}}.
+/// Grok Build uses Claude's shape in its own folder. GitHub Copilot CLI lists entries directly with a
+/// `bash` command and no event name in the payload, so each of its commands names its event.
 public enum HookAgent: String, CaseIterable, Sendable {
-    case claude, codex, cursor
+    case claude, codex, cursor, copilot, grok
 
     public var displayName: String {
         switch self {
         case .claude: "Claude Code"
         case .codex: "Codex"
         case .cursor: "Cursor"
+        case .copilot: "GitHub Copilot"
+        case .grok: "Grok Build"
         }
     }
     /// Where the agent reads user-level hooks.
@@ -21,24 +25,44 @@ public enum HookAgent: String, CaseIterable, Sendable {
         case .claude: return home.appendingPathComponent(".claude/settings.json")
         case .codex: return home.appendingPathComponent(".codex/hooks.json")
         case .cursor: return home.appendingPathComponent(".cursor/hooks.json")
+        // Both load every *.json in their hooks folder, so Barista keeps its own file there.
+        case .copilot:
+            let base = ProcessInfo.processInfo.environment["COPILOT_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".copilot")
+            return base.appendingPathComponent("hooks/barista.json")
+        case .grok:
+            let base = ProcessInfo.processInfo.environment["GROK_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".grok")
+            return base.appendingPathComponent("hooks/barista.json")
         }
     }
     /// The agent has been used by this account (its config folder exists).
-    public var isInstalled: Bool { FileManager.default.fileExists(atPath: defaultSettingsURL.deletingLastPathComponent().path) }
+    public var isInstalled: Bool {
+        var folder = defaultSettingsURL.deletingLastPathComponent()
+        // Copilot's and Grok's hooks folder may not exist yet; the agent's own folder is enough.
+        if self == .copilot || self == .grok { folder = folder.deletingLastPathComponent() }
+        return FileManager.default.fileExists(atPath: folder.path)
+    }
     /// Arguments after `barista` in the hook command.
     var hookArguments: String {
         switch self {
         case .claude: "hook"
         case .codex: "hook --agent codex"
         case .cursor: "hook --agent cursor"
+        case .copilot: "hook --agent copilot"
+        case .grok: "hook --agent grok"
         }
     }
     /// Events Barista listens to. Prompts start work, tool calls renew it, stops and session ends release it.
     public var events: [String] {
-        self == .cursor
-            ? ["beforeSubmitPrompt", "postToolUse", "afterAgentResponse", "stop", "sessionEnd"]
-            : ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]
+        switch self {
+        case .cursor: ["beforeSubmitPrompt", "postToolUse", "afterAgentResponse", "stop", "sessionEnd"]
+        case .copilot: ["userPromptSubmitted", "preToolUse", "postToolUse", "agentStop", "sessionEnd"]
+        // Grok ends a turn with Stop, or StopFailure (API error) or StopCancelled (interrupted).
+        case .grok: ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "StopFailure", "StopCancelled", "SessionEnd"]
+        default: ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]
+        }
     }
+    /// Copilot's entries and Cursor's are the hooks themselves; the others wrap them in groups.
+    var flatEntries: Bool { self == .cursor || self == .copilot }
     /// Codex titles each hook in its review list "N - <statusMessage>" (else just "Hook N"),
     /// and shows the message while the hook runs. Claude Code and Cursor don't use it.
     func statusMessage(for event: String) -> String? {
@@ -65,14 +89,20 @@ public enum HookAgent: String, CaseIterable, Sendable {
 public enum AgentHooks {
     private static let toolEvents: Set<String> = ["PreToolUse", "PostToolUse"]
 
-    public static func command(cliPath: String, agent: HookAgent = .claude) -> String {
-        "'" + cliPath.replacingOccurrences(of: "'", with: "'\\''") + "' " + agent.hookArguments
+    public static func command(cliPath: String, agent: HookAgent = .claude, event: String? = nil) -> String {
+        let base = "'" + cliPath.replacingOccurrences(of: "'", with: "'\\''") + "' " + agent.hookArguments
+        // Copilot's payload doesn't say which event fired, so its command does.
+        guard agent == .copilot, let event else { return base }
+        return base + " --event " + event
     }
     /// True only for the exact shapes `command(cliPath:agent:)` generates (or a bare `…/barista hook`),
     /// so unrelated user hooks that merely end in "barista hook" are never touched. A leading `& `
     /// (PowerShell's call operator, used by the Windows build for Cursor) is allowed.
     static func isOurs(_ command: String) -> Bool {
-        let command = command.hasPrefix("& ") ? String(command.dropFirst(2)) : command
+        var command = command.hasPrefix("& ") ? String(command.dropFirst(2)) : command
+        if let range = command.range(of: " --event ", options: .backwards),
+           command[..<range.lowerBound].hasSuffix(" hook --agent copilot"),
+           HookAgent.copilot.events.contains(String(command[range.upperBound...])) { command = String(command[..<range.lowerBound]) }
         guard let suffix = HookAgent.allCases.map({ " " + $0.hookArguments }).first(where: command.hasSuffix) else { return false }
         return isBarista(String(command.dropLast(suffix.count)))
     }
@@ -109,11 +139,11 @@ public enum AgentHooks {
     public static func isFullyInstalled(cliPath: String, agent: HookAgent = .claude, settings: URL? = nil) -> Bool {
         let url = settings ?? agent.defaultSettingsURL
         guard let root = try? read(url), let hooks = root["hooks"] as? [String: Any] else { return false }
-        let expected = command(cliPath: cliPath, agent: agent)
         return agent.events.allSatisfy { event in
+            let expected = command(cliPath: cliPath, agent: agent, event: event)
             let entries = ourEntries(hooks, event: event)
             return !entries.isEmpty && entries.allSatisfy { group, command in
-                command == expected && (agent == .cursor || !toolEvents.contains(event) || group["matcher"] as? String == "*")
+                command == expected && (agent.flatEntries || !toolEvents.contains(event) || group["matcher"] as? String == "*")
                     // Hooks from 0.0.7 have no label; labels are cosmetic, so they still count as connected.
                     && ourHooks(in: group).allSatisfy { ($0["statusMessage"] as? String).map { $0 == agent.statusMessage(for: event) } ?? true }
             }
@@ -121,7 +151,7 @@ public enum AgentHooks {
     }
 
     private static func ourHooks(in group: [String: Any]) -> [[String: Any]] {
-        (group["hooks"] as? [[String: Any]] ?? [group]).filter { isOurs($0["command"] as? String ?? "") }
+        (group["hooks"] as? [[String: Any]] ?? [group]).filter { isOurs(($0["command"] ?? $0["bash"]) as? String ?? "") }
     }
 
     private static func ourEntries(_ hooks: [String: Any], event: String) -> [(group: [String: Any], command: String)] {
@@ -129,7 +159,7 @@ public enum AgentHooks {
         for group in hooks[event] as? [[String: Any]] ?? [] {
             // Cursor's entries are the hooks themselves; Claude's and Codex's wrap them in groups.
             for hook in group["hooks"] as? [[String: Any]] ?? [group] {
-                if hook["type"] as? String ?? "command" == "command", let command = hook["command"] as? String, isOurs(command) {
+                if hook["type"] as? String ?? "command" == "command", let command = (hook["command"] ?? hook["bash"]) as? String, isOurs(command) {
                     result.append((group, command))
                 }
             }
@@ -140,11 +170,19 @@ public enum AgentHooks {
     public static func install(cliPath: String, agent: HookAgent = .claude, settings: URL? = nil) throws {
         try edit(settings ?? agent.defaultSettingsURL) { root in
             var root = root
+            if let raw = root["hooks"] {
+                guard let dictionary = raw as? [String: Any],
+                      agent.events.allSatisfy({ dictionary[$0] == nil || dictionary[$0] is [[String: Any]] }) else {
+                    throw CoffeeError.message("Unexpected hook settings. No changes made.")
+                }
+            }
             var hooks = removingOurs(from: root["hooks"] as? [String: Any] ?? [:])
             for event in agent.events {
                 let group: [String: Any]
                 if agent == .cursor {
                     group = ["command": command(cliPath: cliPath, agent: agent), "timeout": agent.timeout(for: event)]
+                } else if agent == .copilot {
+                    group = ["type": "command", "bash": command(cliPath: cliPath, agent: agent, event: event), "timeoutSec": agent.timeout(for: event)]
                 } else {
                     var entry: [String: Any] = ["type": "command", "command": command(cliPath: cliPath, agent: agent),
                                                 "timeout": agent.timeout(for: event)]
@@ -156,7 +194,7 @@ public enum AgentHooks {
                 hooks[event] = (hooks[event] as? [[String: Any]] ?? []) + [group]
             }
             root["hooks"] = hooks
-            if agent == .cursor && root["version"] == nil { root["version"] = 1 }
+            if agent.flatEntries && root["version"] == nil { root["version"] = 1 }
             if agent == .codex && root["description"] == nil && root.keys.allSatisfy({ $0 == "hooks" }) {
                 root["description"] = HookAgent.codexFileDescription
             }
@@ -177,7 +215,7 @@ public enum AgentHooks {
             // unless it's a symlink (a dotfiles repo's file would go with it): then it's emptied instead.
             let isLink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
             // Cursor's file always carries "version"; on its own it means nothing is left.
-            let empty = root.keys.allSatisfy { agent == .cursor && $0 == "version" }
+            let empty = root.keys.allSatisfy { agent.flatEntries && $0 == "version" }
             return empty && agentOwnsWholeFile(url) && !isLink ? .delete : .write(root)
         }
     }
@@ -205,7 +243,7 @@ public enum AgentHooks {
     }
 
     /// Only dedicated hook files may be deleted; a general settings file (Claude's) is kept.
-    private static func agentOwnsWholeFile(_ url: URL) -> Bool { url.lastPathComponent == "hooks.json" }
+    private static func agentOwnsWholeFile(_ url: URL) -> Bool { ["hooks.json", "barista.json"].contains(url.lastPathComponent) }
 
     private static func removingOurs(from hooks: [String: Any]) -> [String: Any] {
         var result = hooks
@@ -214,7 +252,7 @@ public enum AgentHooks {
             let kept: [[String: Any]] = groups.compactMap { group in
                 guard let entries = group["hooks"] as? [[String: Any]] else {
                     // A Cursor entry: the hook itself.
-                    return isOurs(group["command"] as? String ?? "") ? nil : group
+                    return isOurs((group["command"] ?? group["bash"]) as? String ?? "") ? nil : group
                 }
                 let remaining = entries.filter { !isOurs($0["command"] as? String ?? "") }
                 if remaining.isEmpty { return nil }

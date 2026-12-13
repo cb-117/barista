@@ -3,6 +3,7 @@
 use crate::{check_for_updates, cli_path, lock, open_usage_report, platform, refresh_usage, AgentStatus, Shared};
 use barista_core::activity::WatchedApp;
 use barista_core::hooks::HookAgent;
+use barista_core::session::AwakeSession;
 use barista_core::*;
 use std::time::Duration;
 
@@ -80,7 +81,68 @@ fn check(id: &str, text: &str, checked: bool) -> Entry {
     }
 }
 
-/// Builds the menu and a signature of everything it shows, so unchanged menus aren't rebuilt.
+fn schedule_menu(schedule: &crate::automations::Schedule) -> Entry {
+    fn submenu(text: &str, children: Vec<Entry>) -> Entry {
+        Entry::Submenu {
+            text: text.into(),
+            enabled: true,
+            children,
+        }
+    }
+    let mut rows = vec![check("schedule:enabled", "Keep awake on a schedule", schedule.enabled)];
+    if schedule.enabled {
+        if schedule.paused_until.is_some() {
+            rows.push(item("schedule:resume", "Resume now"));
+        }
+        for (i, rule) in schedule.rules.iter().enumerate() {
+            let base = format!("schedule:{i}");
+            let presets = crate::automations::PRESETS
+                .iter()
+                .enumerate()
+                .map(|(n, name)| item(&format!("{base}:preset:{n}"), name))
+                .collect();
+            let mut controls = vec![submenu("Preset", presets)];
+            let mut days = Vec::new();
+            for (j, name) in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].iter().enumerate() {
+                let day = j as u8 + 1;
+                let on = rule.days.contains(&day);
+                if on {
+                    days.push(*name);
+                }
+                controls.push(check(&format!("{base}:day:{day}"), name, on));
+            }
+            for (key, label, t) in [("start", "From", rule.start), ("end", "Until", rule.end)] {
+                let hours = (0..24)
+                    .map(|h| check(&format!("{base}:{key}:{}", h * 60 + t % 60), &format!("{h:02}"), h == t / 60))
+                    .collect();
+                let minutes = (0..60)
+                    .map(|m| check(&format!("{base}:{key}:{}", t / 60 * 60 + m), &format!("{m:02}"), m == t % 60))
+                    .collect();
+                controls.push(submenu(&format!("{label} · hour ({:02})", t / 60), hours));
+                controls.push(submenu(&format!("{label} · minute ({:02})", t % 60), minutes));
+            }
+            if schedule.rules.len() > 1 {
+                controls.push(item(&format!("{base}:remove"), "Remove these hours"));
+            }
+            let days = match days.len() {
+                0 => "No days".into(),
+                7 => "Every day".into(),
+                _ => days.join(" "),
+            };
+            let clock = |t: u16| format!("{:02}:{:02}", t / 60, t % 60);
+            rows.push(submenu(&format!("{days} · {}–{}", clock(rule.start), clock(rule.end)), controls));
+        }
+        rows.push(item("schedule:add", "Add hours"));
+        rows.push(check(
+            "schedule:display",
+            "Keep display on during scheduled hours",
+            schedule.keep_display_awake,
+        ));
+    }
+    submenu("Schedule", rows)
+}
+
+/// Builds the menu and a signature so unchanged menus aren't rebuilt.
 pub fn build(app: &Shared) -> Model {
     let mut state = lock(app);
     state.session.refresh();
@@ -144,37 +206,10 @@ pub fn build(app: &Shared) -> Model {
     }
 
     menu.push(Entry::Separator);
-    if let Some(manual) = session.manual_session() {
-        let remaining = if manual.expires_at.is_some() {
-            format!("{} left", session.countdown_label())
-        } else {
-            "until stopped".into()
-        };
-        menu.push(label(&format!("Your timer · {remaining}")));
-        if manual.expires_at.is_some() {
-            menu.push(item("add:900", "Add 15 minutes"));
-        }
-        menu.push(item("stop-manual", "Stop"));
-        signature.push(format!("manual {remaining}"));
-    } else {
-        menu.push(label("Keep awake for"));
-        let enabled = !session.battery_blocked();
-        for (id, text) in [
-            ("start:900", "15 minutes"),
-            ("start:3600", "1 hour"),
-            ("start:14400", "4 hours"),
-            ("start:forever", "Until stopped"),
-        ] {
-            menu.push(Entry::Item {
-                id: id.into(),
-                text: text.into(),
-                enabled,
-            });
-        }
-        if !enabled {
-            menu.push(label(&format!("Battery protection is on below {}%", session.battery_threshold())));
-        }
-        signature.push(format!("idle {enabled}"));
+    timer_items(session, &mut menu, &mut signature);
+    if state.prefs.schedule.paused_until.is_some() {
+        menu.push(item("schedule:resume", "Resume scheduled hours"));
+        signature.push("paused".into());
     }
     if session.sessions().len() > 1 || (session.is_active() && session.manual_session().is_none()) {
         menu.push(item("stop-all", "Stop all"));
@@ -203,6 +238,7 @@ pub fn build(app: &Shared) -> Model {
         enabled: true,
         children: battery,
     });
+    settings.push(schedule_menu(&prefs.schedule));
     settings.push(check("toggle:login", "Launch at login", state.launch_at_login));
     settings.push(check(
         "toggle:notifications",
@@ -257,6 +293,7 @@ pub fn build(app: &Shared) -> Model {
             HookAgent::Claude => "Claude Code",
             HookAgent::Codex => "ChatGPT Codex",
             HookAgent::Cursor => "Cursor",
+            HookAgent::Copilot | HookAgent::Grok => agent.display_name(),
         };
         let (text, id) = match status {
             AgentStatus::Connected => (format!("{name}: connected · Disconnect"), "disconnect"),
@@ -358,6 +395,13 @@ pub fn handle(app: &Shared, id: &str) -> bool {
             Err(_) => state.start_manual(None),
         },
         "add" => state.session.add_time(argument.parse().unwrap_or(900.0)),
+        "schedule" => {
+            if state.prefs.schedule.edit(argument).is_some() {
+                state.session.refresh();
+                state.tick_schedule();
+                state.save();
+            }
+        }
         "stop-manual" => state.session.stop_manual(),
         "cancel" => state.session.cancel(argument),
         "stop-all" => state.session.stop(EndReason::Stopped),
@@ -480,6 +524,9 @@ pub fn handle(app: &Shared, id: &str) -> bool {
         }
         _ => {}
     }
+    if matches!(command, "cancel" | "stop-all") {
+        state.tick_schedule();
+    }
     false
 }
 
@@ -584,14 +631,7 @@ fn usage_menu(report: Option<&serde_json::Value>, loading: bool) -> (Vec<Entry>,
     (menu, lines.join("\u{1f}"))
 }
 
-/// Windows' right-click menu when the panel is available: just the essentials. Everything else lives
-/// in the panel (left-click).
-pub fn build_short(app: &Shared) -> Model {
-    let full = build(app);
-    let state = lock(app);
-    let session = &state.session;
-    let mut menu = Vec::new();
-    let mut signature = vec![full.tooltip.clone(), full.title.clone()];
+fn timer_items(session: &AwakeSession, menu: &mut Vec<Entry>, signature: &mut Vec<String>) {
     if let Some(manual) = session.manual_session() {
         let remaining = if manual.expires_at.is_some() {
             format!("{} left", session.countdown_label())
@@ -600,10 +640,18 @@ pub fn build_short(app: &Shared) -> Model {
         };
         menu.push(label(&format!("Your timer · {remaining}")));
         if manual.expires_at.is_some() {
-            menu.push(item("add:900", "Add 15 minutes"));
+            for (id, text, seconds) in [("add:900", "Add 15 minutes", 900.0), ("add:3600", "Add 1 hour", 3600.0)] {
+                let enabled = session.can_add_time(seconds);
+                menu.push(Entry::Item {
+                    id: id.into(),
+                    text: text.into(),
+                    enabled,
+                });
+                signature.push(format!("{id} {enabled}"));
+            }
         }
         menu.push(item("stop-manual", "Stop"));
-        signature.push(remaining);
+        signature.push(format!("manual {remaining}"));
     } else {
         menu.push(label("Keep awake for"));
         let enabled = !session.battery_blocked();
@@ -619,7 +667,28 @@ pub fn build_short(app: &Shared) -> Model {
                 enabled,
             });
         }
-        signature.push(format!("idle {enabled}"));
+        if !enabled {
+            menu.push(label(&format!(
+                "Battery protection is on at or below {}%",
+                session.battery_threshold()
+            )));
+        }
+        signature.push(format!("idle {enabled} {}", session.battery_threshold()));
+    }
+}
+
+/// Windows' right-click menu when the panel is available: just the essentials. Everything else lives
+/// in the panel (left-click).
+pub fn build_short(app: &Shared) -> Model {
+    let full = build(app);
+    let state = lock(app);
+    let session = &state.session;
+    let mut menu = Vec::new();
+    let mut signature = vec![full.tooltip.clone(), full.title.clone()];
+    timer_items(session, &mut menu, &mut signature);
+    if state.prefs.schedule.paused_until.is_some() {
+        menu.push(item("schedule:resume", "Resume scheduled hours"));
+        signature.push("paused".into());
     }
     if session.is_active() {
         menu.push(item("stop-all", "Stop all"));
@@ -729,6 +798,9 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
             };
             // A timed lease counts down on the page ("12:34 left · display on") from endsAt.
             let (until, ends_at) = match (lease.source, lease.expires_at) {
+                (SessionSource::Application, Some(_)) if state.prefs.schedule.lease_id.as_ref() == Some(&lease.id) => {
+                    (Some("Scheduled hours"), None)
+                }
                 (SessionSource::Application, Some(_)) => (Some("While it’s busy"), None),
                 (SessionSource::Application, None) => (Some("Until the app quits"), None),
                 (SessionSource::Command, _) => (Some("Until the command finishes"), None),
@@ -775,6 +847,8 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
     let prefs = &state.prefs;
     json!({
         "version": VERSION,
+        "schedule": prefs.schedule,
+        "presets": crate::automations::PRESETS,
         "awake": session.is_active(),
         "notice": state.notice,
         "error": session.error,

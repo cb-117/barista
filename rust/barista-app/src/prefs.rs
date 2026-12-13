@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Prefs {
+    pub schedule: crate::automations::Schedule,
     pub keep_display_awake: bool,
     pub battery_threshold: i32,
     pub notifications_enabled: bool,
@@ -42,6 +43,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            schedule: Default::default(),
             keep_display_awake: true,
             battery_threshold: 20,
             notifications_enabled: false,

@@ -6,10 +6,11 @@ import UniformTypeIdentifiers
 import WebKit
 
 enum UsageTab: Int, CaseIterable {
-    case overview, projects, history
+    case overview, projects, history, settings
     var title: String {
         switch self {
         case .overview: "Overview"
+        case .settings: "Settings"
         case .projects: "Projects"
         case .history: "History"
         }
@@ -17,7 +18,7 @@ enum UsageTab: Int, CaseIterable {
     /// The report page's view for this tab.
     var pageView: String? {
         switch self {
-        case .overview: nil
+        case .overview, .settings: nil
         case .projects: "projects"
         case .history: "history"
         }
@@ -32,6 +33,7 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
     private let runtime: AppRuntime
     private var window: NSWindow?
     private var overview: NSHostingView<UsageView>?
+    private var settings: NSHostingView<CoffeeSettingsView>?
     private var report: ReportWebView?
     private let tabs = NSSegmentedControl(labels: UsageTab.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private let periods = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -70,8 +72,10 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
         let overview = NSHostingView(rootView: UsageView(runtime: runtime, showTab: { [weak self] in self?.select($0) }))
         let report = ReportWebView(runtime: runtime)
         report.onPeriod = { [weak self] in self?.period = $0 }
+        let settings = NSHostingView(rootView: CoffeeSettingsView(runtime: runtime, session: runtime.session))
+        self.settings = settings
         let container = NSView()
-        for view in [overview, report as NSView] {
+        for view in [overview as NSView, settings, report] {
             view.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(view)
             NSLayoutConstraint.activate([
@@ -86,9 +90,9 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
 
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 740),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Usage & Limits"
+        window.title = "Barista"
         window.contentView = container
-        window.contentMinSize = NSSize(width: 560, height: 480)
+        window.contentMinSize = NSSize(width: 680, height: 480)
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.toolbarStyle = .unified
@@ -117,7 +121,7 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
         window.toolbar = toolbar
         self.window = window
 
-        // ⌘1–⌘3 switch tabs while the window is key.
+        // ⌘1–⌘4 switch tabs while the window is key.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let window = self.window, window.isKeyWindow,
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
@@ -133,12 +137,26 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
 
     func select(_ tab: UsageTab) {
         self.tab = tab
-        UserDefaults.standard.set(tab.rawValue, forKey: "usageTab")
+        if tab != .settings { UserDefaults.standard.set(tab.rawValue, forKey: "usageTab") }
         tabs.selectedSegment = tab.rawValue
         overview?.isHidden = tab != .overview
-        report?.isHidden = tab == .overview
+        settings?.isHidden = tab != .settings
+        report?.isHidden = tab.pageView == nil
+        if tab == .settings {
+            runtime.refreshPermissions()
+            runtime.refreshAgentStatus()
+        }
+        periods.isEnabled = tab != .settings
+        for item in window?.toolbar?.items ?? [] where [Self.exportItem, Self.shareItem].contains(item.itemIdentifier) {
+            item.autovalidates = false
+            item.isEnabled = tab != .settings
+        }
         if let view = tab.pageView { report?.show(view: view) }
-        window?.makeFirstResponder(tab == .overview ? overview : report)
+        switch tab {
+        case .overview: window?.makeFirstResponder(overview)
+        case .settings: window?.makeFirstResponder(settings)
+        default: window?.makeFirstResponder(report)
+        }
     }
 
     @objc private func tabChanged() { select(UsageTab(rawValue: tabs.selectedSegment) ?? .overview) }

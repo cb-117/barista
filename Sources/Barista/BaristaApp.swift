@@ -19,7 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let runtime = AppRuntime()
     private var item: NSStatusItem?
     private let popover = NSPopover()
-    private lazy var settings = SettingsWindowController(runtime: runtime)
     private lazy var usageWindow = UsageWindowController(runtime: runtime)
     private var observation: AnyCancellable?
     private var wakeObserver: NSObjectProtocol?
@@ -54,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         runtime.onShowSettings = { [weak self] in
             self?.popover.performClose(nil)
-            self?.settings.show()
+            self?.usageWindow.show(tab: .settings)
         }
         observation = runtime.session.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.updateStatus() }
@@ -179,10 +178,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let item, let button = item.button else { return }
         popover.performClose(nil)
         let session = runtime.session
+        session.refresh()
         let menu = NSMenu()
+        menu.autoenablesItems = false
+        func addHeading(_ title: String) {
+            let heading = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            heading.isEnabled = false
+            menu.addItem(heading)
+        }
         let tasks = session.sessions.filter { $0.source != .manual }
         if !tasks.isEmpty {
-            menu.addItem(NSMenuItem(title: "Keeping your Mac awake", action: nil, keyEquivalent: ""))
+            addHeading("Keeping your Mac awake")
             for lease in tasks {
                 let item = NSMenuItem(title: lease.title, action: nil, keyEquivalent: "")
                 let submenu = NSMenu()
@@ -194,16 +200,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let manual = session.manualSession {
             let remaining = manual.expiresAt.map { _ in "\(session.menuBarCountdown) left" } ?? "Until stopped"
-            menu.addItem(NSMenuItem(title: "Your timer · \(remaining)", action: nil, keyEquivalent: ""))
-            if manual.expiresAt != nil { menu.addItem(action("Add 15 minutes") { session.addTime(900) }) }
+            addHeading("Your timer · \(remaining)")
+            if manual.expiresAt != nil {
+                for (title, seconds) in [("Add 15 minutes", 900.0), ("Add 1 hour", 3600.0)] {
+                    let item = action(title) { session.addTime(seconds) }
+                    item.isEnabled = session.canAddTime(seconds)
+                    menu.addItem(item)
+                }
+            }
             menu.addItem(action("Stop") { session.stopManual() })
         } else {
-            menu.addItem(NSMenuItem(title: "Keep awake for", action: nil, keyEquivalent: ""))
-            for (title, seconds) in [("15 minutes", 900.0), ("1 hour", 3600), ("4 hours", 14400)] {
-                menu.addItem(action(title) { [weak self] in self?.runtime.startManual(seconds: seconds) })
+            addHeading("Keep awake for")
+            for (duration, key) in zip(BrewDuration.quick, ["1", "2", "3", "0"]) {
+                let timer = action(duration.accessibilityName, key: key) { [weak self] in
+                    self?.runtime.startManual(seconds: duration.quickSeconds)
+                }
+                timer.keyEquivalentModifierMask = []
+                timer.isEnabled = !session.batteryBlocked
+                menu.addItem(timer)
             }
-            menu.addItem(action("Until stopped") { [weak self] in self?.runtime.startManual(seconds: nil) })
-            if session.batteryBlocked { menu.items.dropFirst().forEach { $0.isEnabled = false } }
+            if session.batteryBlocked { addHeading("Battery protection is on. Connect power or charge above \(session.batteryThreshold)%.") }
         }
         if runtime.schedulePausedUntil != nil {
             menu.addItem(action("Resume scheduled hours") { [weak self] in self?.runtime.resumeSchedule() })
@@ -212,9 +228,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(action("Stop all") { session.stop() })
         }
         menu.addItem(.separator())
-        menu.addItem(action("Usage & Limits…") { [weak self] in self?.usageWindow.show(tab: .overview) })
+        menu.addItem(action("Dashboard & Usage…") { [weak self] in self?.usageWindow.show(tab: .overview) })
         menu.addItem(action("Projects & History…") { [weak self] in self?.usageWindow.show(tab: .projects) })
-        menu.addItem(action("Settings…", key: ",") { [weak self] in self?.settings.show() })
+        menu.addItem(action("Settings…", key: ",") { [weak self] in self?.usageWindow.show(tab: .settings) })
         let support = NSMenuItem(title: "Support Barista", action: nil, keyEquivalent: "")
         support.submenu = NSMenu()
         support.submenu?.addItem(action("Star on GitHub") { NSWorkspace.shared.open(BaristaVersion.repoPage) })

@@ -1,4 +1,4 @@
-//! Claude Code, Codex, and Cursor lifecycle hooks: installing them, and running them.
+//! Claude Code, Codex, Cursor, Copilot and Grok lifecycle hooks: installing them, and running them.
 use crate::connection::{detach, AgentConnection};
 use crate::control::{ensure_private_directory, state_dir};
 use crate::models::*;
@@ -17,19 +17,23 @@ pub enum HookAgent {
     Claude,
     Codex,
     Cursor,
+    Copilot,
+    Grok,
 }
 
 /// Cursor's events: a prompt starts work, tool calls and responses renew it, stop/sessionEnd release it.
 pub const CURSOR_EVENTS: [&str; 5] = ["beforeSubmitPrompt", "postToolUse", "afterAgentResponse", "stop", "sessionEnd"];
 
 impl HookAgent {
-    pub const ALL: [HookAgent; 3] = [HookAgent::Claude, HookAgent::Codex, HookAgent::Cursor];
+    pub const ALL: [HookAgent; 5] = [Self::Claude, Self::Codex, Self::Cursor, Self::Copilot, Self::Grok];
 
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             "cursor" => Some(Self::Cursor),
+            "copilot" => Some(Self::Copilot),
+            "grok" => Some(Self::Grok),
             _ => None,
         }
     }
@@ -38,6 +42,8 @@ impl HookAgent {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Cursor => "cursor",
+            Self::Copilot => "copilot",
+            Self::Grok => "grok",
         }
     }
     pub fn display_name(self) -> &'static str {
@@ -45,12 +51,24 @@ impl HookAgent {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
             Self::Cursor => "Cursor",
+            Self::Copilot => "GitHub Copilot",
+            Self::Grok => "Grok Build",
         }
     }
     /// The hook events Barista installs for this agent.
     pub fn events(self) -> &'static [&'static str] {
         match self {
             Self::Cursor => &CURSOR_EVENTS,
+            Self::Copilot => &["userPromptSubmitted", "preToolUse", "postToolUse", "agentStop", "sessionEnd"],
+            Self::Grok => &[
+                "UserPromptSubmit",
+                "PreToolUse",
+                "PostToolUse",
+                "Stop",
+                "StopFailure",
+                "StopCancelled",
+                "SessionEnd",
+            ],
             _ => &EVENTS,
         }
     }
@@ -61,11 +79,20 @@ impl HookAgent {
             Self::Claude => home.join(".claude").join("settings.json"),
             Self::Codex => home.join(".codex").join("hooks.json"),
             Self::Cursor => home.join(".cursor").join("hooks.json"),
+            Self::Copilot | Self::Grok => {
+                let key = if self == Self::Copilot { "COPILOT_HOME" } else { "GROK_HOME" };
+                std::env::var_os(key)
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(format!(".{}", self.name())))
+                    .join("hooks/barista.json")
+            }
         }
     }
     /// The agent has been used by this account (its config folder exists).
     pub fn is_installed(self) -> bool {
-        self.default_settings().parent().is_some_and(Path::is_dir)
+        let levels = if matches!(self, Self::Copilot | Self::Grok) { 2 } else { 1 };
+        self.default_settings().ancestors().nth(levels).is_some_and(Path::is_dir)
     }
     /// Arguments after `barista` in the hook command.
     fn hook_arguments(self) -> &'static str {
@@ -73,6 +100,8 @@ impl HookAgent {
             Self::Claude => "hook",
             Self::Codex => "hook --agent codex",
             Self::Cursor => "hook --agent cursor",
+            Self::Copilot => "hook --agent copilot",
+            Self::Grok => "hook --agent grok",
         }
     }
     /// Codex titles each hook in its review list "N - <statusMessage>" (else just "Hook N"),
@@ -112,7 +141,7 @@ const TOOL_EVENTS: [&str; 2] = ["PreToolUse", "PostToolUse"];
 /// double-quoted path with forward slashes, which both cmd.exe and Git Bash accept. Cursor runs
 /// Windows hooks through PowerShell, which needs `&` to call a quoted path.
 pub fn command(cli_path: &str, agent: HookAgent) -> String {
-    if cfg!(windows) && agent == HookAgent::Cursor {
+    if cfg!(windows) && matches!(agent, HookAgent::Cursor | HookAgent::Copilot) {
         // Cursor runs Windows hooks through PowerShell: a literal ('…') string expands nothing
         // ($, backticks); only an embedded apostrophe needs doubling.
         format!("& '{}' {}", cli_path.replace('\\', "/").replace('\'', "''"), agent.hook_arguments())
@@ -126,6 +155,10 @@ pub fn command(cli_path: &str, agent: HookAgent) -> String {
 /// True only for the exact shapes `command()` generates (or a bare `…/barista hook`),
 /// so unrelated user hooks that merely end in "barista hook" are never touched.
 pub fn is_ours(command: &str) -> bool {
+    let command = match command.rsplit_once(" --event ") {
+        Some((base, event)) if base.ends_with(" hook --agent copilot") && HookAgent::Copilot.events().contains(&event) => base,
+        _ => command,
+    };
     let Some(suffix) = HookAgent::ALL
         .iter()
         .map(|a| format!(" {}", a.hook_arguments()))
@@ -180,6 +213,21 @@ fn is_barista_executable(executable: &str) -> bool {
     (name == "barista" || name == "barista.exe") && (bare || absolute)
 }
 
+fn event_command(cli_path: &str, agent: HookAgent, event: &str) -> String {
+    let base = command(cli_path, agent);
+    if agent == HookAgent::Copilot {
+        format!("{base} --event {event}")
+    } else {
+        base
+    }
+}
+
+fn hook_command(hook: &Value) -> Option<&str> {
+    hook.get("command")
+        .or_else(|| hook.get(if cfg!(windows) { "powershell" } else { "bash" }))
+        .and_then(Value::as_str)
+}
+
 /// Each entry's group (for Claude/Codex matchers) and command. Cursor's entries are their own group.
 fn our_entries(hooks: &Map<String, Value>, event: &str) -> Vec<(Value, String)> {
     let mut result = Vec::new();
@@ -188,7 +236,7 @@ fn our_entries(hooks: &Map<String, Value>, event: &str) -> Vec<(Value, String)> 
         let entries = group.get("hooks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(flat);
         for hook in entries {
             let kind = hook.get("type").and_then(Value::as_str).unwrap_or("command");
-            if let (true, Some(command)) = (kind == "command", hook.get("command").and_then(Value::as_str)) {
+            if let (true, Some(command)) = (kind == "command", hook_command(hook)) {
                 if is_ours(command) {
                     result.push((group.clone(), command.to_string()));
                 }
@@ -202,10 +250,7 @@ fn our_entries(hooks: &Map<String, Value>, event: &str) -> Vec<(Value, String)> 
 fn our_hooks(group: &Value) -> Vec<&Value> {
     let flat = std::slice::from_ref(group);
     let entries = group.get("hooks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(flat);
-    entries
-        .iter()
-        .filter(|hook| is_ours(hook.get("command").and_then(Value::as_str).unwrap_or("")))
-        .collect()
+    entries.iter().filter(|hook| is_ours(hook_command(hook).unwrap_or(""))).collect()
 }
 
 /// Commands Barista has installed, or an empty list when not connected.
@@ -233,8 +278,8 @@ pub fn is_fully_installed(cli_path: &str, agent: HookAgent, settings: Option<&Pa
     let Some(hooks) = root.get("hooks").and_then(Value::as_object) else {
         return false;
     };
-    let expected = command(cli_path, agent);
     agent.events().iter().all(|event| {
+        let expected = event_command(cli_path, agent, event);
         let entries = our_entries(hooks, event);
         !entries.is_empty()
             && entries.iter().all(|(group, command)| {
@@ -252,19 +297,36 @@ pub fn is_fully_installed(cli_path: &str, agent: HookAgent, settings: Option<&Pa
 pub fn install(cli_path: &str, agent: HookAgent, settings: Option<&Path>) -> Result<()> {
     let url = settings.map(Path::to_path_buf).unwrap_or_else(|| agent.default_settings());
     edit(&url, |mut root| {
+        if root.get("hooks").is_some_and(|h| !h.is_object()) {
+            return Err(CoffeeError::msg("Invalid hooks section. No changes made."));
+        }
         let existing = root.get("hooks").and_then(Value::as_object).cloned().unwrap_or_default();
+        if agent.events().iter().any(|event| {
+            existing
+                .get(*event)
+                .is_some_and(|v| !v.as_array().is_some_and(|groups| groups.iter().all(Value::is_object)))
+        }) {
+            return Err(CoffeeError::msg("Invalid hook events. No changes made."));
+        }
         let mut hooks = removing_ours(&existing);
-        if agent == HookAgent::Cursor {
-            for event in CURSOR_EVENTS {
+        if matches!(agent, HookAgent::Cursor | HookAgent::Copilot) {
+            for &event in agent.events() {
                 let mut groups = hooks.get(event).and_then(Value::as_array).cloned().unwrap_or_default();
-                groups.push(json!({"command": command(cli_path, agent), "timeout": agent.timeout(event)}));
+                let cmd = event_command(cli_path, agent, event);
+                groups.push(if agent == HookAgent::Copilot {
+                    let mut entry = json!({"type":"command","timeoutSec":agent.timeout(event)});
+                    entry[if cfg!(windows) { "powershell" } else { "bash" }] = json!(cmd);
+                    entry
+                } else {
+                    json!({"command":cmd,"timeout":agent.timeout(event)})
+                });
                 hooks.insert(event.to_string(), Value::Array(groups));
             }
             root.entry("version").or_insert(json!(1));
             root.insert("hooks".into(), Value::Object(hooks));
             return Ok(Edit::Write(root));
         }
-        for event in EVENTS {
+        for &event in agent.events() {
             let mut entry = json!({"type": "command", "command": command(cli_path, agent), "timeout": agent.timeout(event)});
             if let Some(message) = agent.status_message(event) {
                 entry["statusMessage"] = json!(message);
@@ -291,7 +353,8 @@ pub fn uninstall(agent: HookAgent, settings: Option<&Path>) -> Result<()> {
         return Ok(());
     }
     let is_link = fs::symlink_metadata(&url).map(|m| m.file_type().is_symlink()).unwrap_or(false);
-    let whole_file = owns_whole_file(&url);
+    let whole_file = owns_whole_file(&url)
+        || (matches!(agent, HookAgent::Copilot | HookAgent::Grok) && url.file_name().is_some_and(|name| name == "barista.json"));
     edit(&url, |mut root| {
         let Some(existing) = root.get("hooks").and_then(Value::as_object).cloned() else {
             return Ok(Edit::Keep);
@@ -308,7 +371,7 @@ pub fn uninstall(agent: HookAgent, settings: Option<&Path>) -> Result<()> {
         // A hooks file that held only Barista's entries (as Codex's usually does) goes away entirely,
         // unless it's a symlink (a dotfiles repo's file would go with it): then it's emptied instead.
         // Cursor's file keeps a "version" key; with nothing else left it's empty too.
-        let only_version = agent == HookAgent::Cursor && root.keys().all(|key| key == "version");
+        let only_version = matches!(agent, HookAgent::Cursor | HookAgent::Copilot) && root.keys().all(|key| key == "version");
         Ok(if (root.is_empty() || only_version) && whole_file && !is_link {
             Edit::Delete
         } else {
@@ -543,7 +606,7 @@ fn removing_ours(hooks: &Map<String, Value>) -> Map<String, Value> {
             .filter_map(|group| {
                 let Some(entries) = group.get("hooks").and_then(Value::as_array) else {
                     // A flat entry (Cursor's shape) is itself a hook.
-                    let ours = group.get("command").and_then(Value::as_str).is_some_and(is_ours);
+                    let ours = hook_command(group).is_some_and(is_ours);
                     return (!ours).then(|| group.clone());
                 };
                 let remaining: Vec<Value> = entries
@@ -709,6 +772,7 @@ pub struct AgentHook {
     pub socket_path: String,
     pub no_launch: bool,
     pub agent: HookAgent,
+    pub event_name: Option<String>,
 }
 
 pub const HOOK_TTL: f64 = 1200.0;
@@ -729,24 +793,38 @@ impl AgentHook {
         let mut input = Vec::new();
         let _ = std::io::stdin().read_to_end(&mut input);
         let event: Option<Value> = serde_json::from_slice(&input).ok();
-        let name = event
-            .as_ref()
-            .and_then(|e| e.get("hook_event_name"))
-            .and_then(Value::as_str)
-            .map(String::from);
+        // Grok also runs Claude hooks. Its own hook owns this conversation.
+        if self.agent == HookAgent::Claude
+            && (std::env::var_os("GROK_HOOK_EVENT").is_some() || std::env::var_os("GROK_SESSION_ID").is_some())
+        {
+            return;
+        }
+        let name = if self.agent == HookAgent::Copilot {
+            self.event_name.as_deref()
+        } else {
+            event.as_ref().and_then(|e| e["hook_event_name"].as_str())
+        };
         if self.agent == HookAgent::Cursor {
-            self.handle_cursor(event.as_ref(), name.as_deref());
+            self.handle_cursor(event.as_ref(), name);
             // Cursor reads JSON from every hook; a prompt hook must say whether to continue.
-            if name.as_deref() == Some("beforeSubmitPrompt") {
+            if name == Some("beforeSubmitPrompt") {
                 println!("{{\"continue\":true}}");
             } else {
                 println!("{{}}");
             }
             return;
         }
-        self.handle(event.as_ref(), name.as_deref());
+        let name = match (self.agent, name) {
+            (HookAgent::Copilot, Some("userPromptSubmitted")) => Some("UserPromptSubmit"),
+            (HookAgent::Copilot, Some("preToolUse" | "postToolUse")) => Some("PreToolUse"),
+            (HookAgent::Copilot, Some("agentStop" | "sessionEnd")) => Some("SessionEnd"),
+            (HookAgent::Copilot, _) => None,
+            (HookAgent::Grok, Some("StopFailure" | "StopCancelled")) => Some("Stop"),
+            _ => name,
+        };
+        self.handle(event.as_ref(), name);
         // Codex requires JSON on stdout from Stop hooks; an empty object means "carry on".
-        if self.agent == HookAgent::Codex && name.as_deref() == Some("Stop") {
+        if self.agent == HookAgent::Codex && name == Some("Stop") {
             println!("{{}}");
         }
     }
@@ -791,14 +869,21 @@ impl AgentHook {
 
     fn handle(&self, event: Option<&Value>, name: Option<&str>) {
         let (Some(event), Some(name)) = (event, name) else { return };
-        let Some(session) = event.get("session_id").and_then(Value::as_str) else {
+        let Some(session) = event
+            .get(if self.agent == HookAgent::Copilot {
+                "sessionId"
+            } else {
+                "session_id"
+            })
+            .and_then(Value::as_str)
+        else {
             return;
         };
         // Codex and Claude sessions never share a lease, even if their IDs collide.
         let raw = if self.agent == HookAgent::Claude {
             session.to_string()
         } else {
-            format!("codex-{session}")
+            format!("{}-{session}", self.agent.name())
         };
         let Some(key) = HookLeaseStore::key(&raw) else { return };
         let store = HookLeaseStore::new(&self.socket_path);

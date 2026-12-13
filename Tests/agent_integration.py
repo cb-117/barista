@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shlex
 from pathlib import Path
 import socket
 import subprocess
@@ -288,19 +289,89 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert not codex_settings.exists(), 'a hooks.json that only held Barista hooks is removed on disconnect'
         print('PASS Codex hooks: installer, separate sessions, JSON Stop reply, silent prompt hook, clean disconnect', flush=True)
 
+        # Exercise the actual commands written by each installer, without a shell or a real agent.
+        marker = 'PRIVATE_PROMPT_6df7980e'
+        for agent, label, events in [
+            ('copilot', 'GitHub Copilot', ['userPromptSubmitted', 'preToolUse', 'postToolUse', 'agentStop', 'sessionEnd']),
+            ('grok', 'Grok Build', ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'StopCancelled', 'StopFailure', 'SessionEnd']),
+        ]:
+            folder = Path(temporary) / agent
+            settings = folder / 'hooks' / 'barista.json'
+            settings.parent.mkdir(parents=True)
+            env = {**isolated, agent.upper() + '_HOME': str(folder)}
+            def configure(action, ok=True):
+                result = subprocess.run([str(cli), 'hooks', action, '--agent', agent], env=env,
+                                        capture_output=True, text=True, timeout=10)
+                assert (result.returncode == 0) == ok, result
+                return result.stdout
+            bad = json.dumps({'hooks': {events[0]: 'invalid'}})
+            settings.write_text(bad)
+            configure('install', ok=False)
+            assert settings.read_text() == bad
+            original = {'hooks': {'custom': [{'command': 'notify-send done'}]}}
+            if agent == 'copilot':
+                original['version'] = 1
+            settings.write_text(json.dumps(original))
+            configure('install')
+            configure('install')
+            assert configure('status').startswith('Connected')
+            hooks = json.loads(settings.read_text())['hooks']
+            def fire(event):
+                [entry] = hooks[event]
+                payload = {'cwd': '/tmp/my-project', 'prompt': marker, 'tool_input': marker}
+                if agent == 'copilot':
+                    payload['sessionId'] = 'shared'
+                    assert entry['timeoutSec'] == 10 and entry['bash'].endswith(' --event ' + event)
+                    command = entry['bash']
+                else:
+                    payload.update(session_id='shared', hook_event_name=event)
+                    [hook_entry] = entry['hooks']
+                    command = hook_entry['command']
+                args = shlex.split(command)
+                assert Path(args[0]).resolve() == cli.resolve()
+                result = subprocess.run([*args, '--socket', path, '--no-launch'], env=env,
+                                        input=json.dumps(payload), capture_output=True, text=True, timeout=10)
+                assert result.returncode == 0 and result.stdout == result.stderr == '', result
+                state = invoke('status')['state']
+                assert marker not in json.dumps(state)
+                return [s for s in state['sessions'] if s['title'] == label + ' · my-project']
+            for stop in events[3:]:
+                [lease] = fire(events[0])
+                for tool in events[1:3]:
+                    [renewed] = fire(tool)
+                    assert renewed['id'] == lease['id'] and renewed['message'] == 'Working'
+                assert not fire(stop) and not fire(events[1])
+            configure('uninstall')
+            assert json.loads(settings.read_text()) == original
+            settings.unlink()
+            configure('install')
+            configure('uninstall')
+            assert not settings.exists()
+        subprocess.run([str(cli), 'hook', '--socket', path, '--no-launch'], check=True,
+                       input=json.dumps({'session_id': 'shared', 'hook_event_name': 'UserPromptSubmit', 'cwd': '/tmp/my-project'}),
+                       text=True, timeout=10, env={**isolated, 'GROK_SESSION_ID': 'shared'})
+        assert not claude_sessions()
+        for file in Path(temporary).rglob('*'):
+            if file.is_file():
+                assert marker.encode() not in file.read_bytes(), file
+        print('PASS Copilot and Grok hooks: lifecycle, clean disconnect, no duplicate Claude session or saved prompt text', flush=True)
+
         # barista setup connects every agent found for this user, then confirms Barista is running.
         home = Path(temporary) / 'home'
         (home / '.claude').mkdir(parents=True); (home / '.codex').mkdir()
-        env = {**os.environ, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home)}
+        env = {**os.environ, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home),
+               'COPILOT_HOME': str(Path(temporary) / 'copilot'), 'GROK_HOME': str(Path(temporary) / 'grok')}
         result = subprocess.run([str(cli), 'setup', '--socket', path, '--no-launch'], capture_output=True, text=True, timeout=10, env=env)
         assert result.returncode == 0, result
         assert 'Connected Claude Code' in result.stdout and 'Connected Codex' in result.stdout and '/hooks' in result.stdout, result.stdout
         assert (home / '.claude' / 'settings.json').exists() and (home / '.codex' / 'hooks.json').exists()
+        assert all((Path(temporary) / agent / 'hooks/barista.json').exists() for agent in ('copilot', 'grok'))
         assert json.loads((home / '.claude' / 'settings.json').read_text())['statusLine']['command'].endswith(' statusline'), 'setup adds the limits status line'
         only_claude = Path(temporary) / 'home2'
         (only_claude / '.claude').mkdir(parents=True)
         result = subprocess.run([str(cli), 'setup', '--socket', path, '--no-launch'], capture_output=True, text=True, timeout=10,
-                                env={**os.environ, 'HOME': str(only_claude), 'CFFIXED_USER_HOME': str(only_claude)})
+                                env={**os.environ, 'HOME': str(only_claude), 'CFFIXED_USER_HOME': str(only_claude),
+                                     'COPILOT_HOME': str(only_claude / '.copilot'), 'GROK_HOME': str(only_claude / '.grok')})
         assert result.returncode == 0 and 'Codex' not in result.stdout and not (only_claude / '.codex').exists(), result
         print('PASS setup: connects the agents it finds, leaves others alone', flush=True)
 

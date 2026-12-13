@@ -4,6 +4,7 @@
 
 // What the tray menu shows and does. macOS builds are development-only (the Mac app is the Swift one)
 // and have no tray, so the menu goes unused there.
+mod automations;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod menu;
 mod platform;
@@ -88,6 +89,12 @@ pub fn cli_path() -> PathBuf {
 }
 
 impl App {
+    fn tick_schedule(&mut self) {
+        if !self.ephemeral && automations::tick(&mut self.session, &mut self.prefs.schedule) {
+            self.save();
+        }
+    }
+
     fn save(&self) {
         sync_notification_settings(&self.prefs);
         if !self.ephemeral {
@@ -139,6 +146,7 @@ impl App {
                     HookAgent::Claude => "Claude Code connected. New prompts keep your computer awake until Claude finishes, and its status line shows your plan limits.".into(),
                     HookAgent::Codex => "Codex connected. One more step: Codex runs new hooks only after you trust them. In Codex, type /hooks and trust Barista’s hooks.".into(),
                     HookAgent::Cursor => "Cursor connected. Prompts in Cursor’s agent keep your computer awake until it finishes, and its turns appear in Usage.".into(),
+                    HookAgent::Copilot | HookAgent::Grok => format!("{} connected. Your computer stays awake during CLI tasks.", agent.display_name()),
                 }
             }
             Ok(()) => format!("{} disconnected.", agent.display_name()),
@@ -341,7 +349,9 @@ impl App {
         if !self.prefs.agent_access {
             return ControlReply::failure("Local agent access is disabled in Barista Settings.");
         }
-        self.session.handle(request)
+        let reply = self.session.handle(request);
+        self.tick_schedule();
+        reply
     }
 
     pub fn shutdown(&mut self) {
@@ -784,7 +794,9 @@ fn main() {
         let app = app.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1));
-            lock(&app).session.refresh();
+            let mut state = lock(&app);
+            state.session.refresh();
+            state.tick_schedule();
         });
     }
 

@@ -89,7 +89,8 @@ const PAGE_COMMANDS: [&str; 14] = [
     "start",
 ];
 /// Commands with an argument: `start:900`, `cancel:<id>`, `toggle:display`, and so on.
-const PAGE_COMMAND_PREFIXES: [&str; 11] = [
+const PAGE_COMMAND_PREFIXES: [&str; 12] = [
+    "schedule:",
     "start:",
     "add:",
     "cancel:",

@@ -35,6 +35,8 @@ def run(home, data, *args, stdin=None, ok=True, tz=None, extra=None):
     # Explicit locations work on every OS (Windows finds the home folder without HOME).
     env['CLAUDE_CONFIG_DIR'] = str(home / '.claude')
     env['CODEX_HOME'] = str(home / '.codex')
+    env['COPILOT_HOME'] = str(home / '.copilot')
+    env['GROK_HOME'] = str(home / '.grok')
     env.pop('XDG_DATA_HOME', None)
     env['BARISTA_CLAUDE_APP_DIR'] = str(Path(data) / 'claude-app')
     if tz:
