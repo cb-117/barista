@@ -26,13 +26,24 @@ struct GeneralPage: View {
             DescribedToggle(title: "One-click mode",
                             detail: "Click the menu-bar cup to keep your Mac awake, and click again to stop. The cup fills while it’s on.",
                             isOn: $runtime.clickToToggle)
-            DescribedToggle(title: "Show time left in the menu bar",
+            if runtime.showCountdown {
+                Picker("Beside the cup", selection: $runtime.menuDetail) {
+                    Text("Time or task count").tag("time")
+                    Text("Active agents").tag("agents")
+                    Text("Highest plan usage").tag("capacity")
+                    Text("Timer, agents and usage").tag("combined")
+                }
+            }
+            DescribedToggle(title: "Show details in the menu bar",
                             detail: "Next to the cup while your own timer runs, or how many tasks are keeping your Mac awake.",
                             isOn: $runtime.showCountdown)
         } header: { Text("Menu bar") } footer: {
             FooterText(runtime.clickToToggle
                  ? "Press and hold the cup (or Option-click) for the panel. Right-click for quick timers. With the global shortcut on, the same keys with B open the panel and with D open the full app."
                  : "Click the cup for the panel. Press and hold it (or Option-click) to turn keeping awake on or off. Right-click for quick timers. With the global shortcut on, the same keys with B open the panel and with D open the full app.")
+        }
+        Section("Privacy") {
+            DescribedToggle(title: "Privacy Mode", detail: "Hide projects, accounts, task titles and prompts while sharing your screen.", isOn: $runtime.privacyMode)
         }
         Section("Appearance") {
             Picker("Appearance", selection: $runtime.appearance) {
@@ -70,11 +81,13 @@ struct GeneralPage: View {
 // MARK: Agents
 
 struct AgentsPage: View {
+    @State private var policy = MCPPermissions.load()
+    @State private var policyFailure = false
     @ObservedObject var runtime: AppRuntime
     var body: some View {
-        let connectable = HookAgent.allCases.filter { [.disconnected, .moved].contains(runtime.status(of: $0)) }
+        let connectable = HookAgent.supported.filter { [.disconnected, .moved].contains(runtime.status(of: $0)) }
         Section {
-            ForEach(HookAgent.allCases, id: \.self) { AgentCard(runtime: runtime, agent: $0) }
+            ForEach(HookAgent.supported, id: \.self) { AgentCard(runtime: runtime, agent: $0) }
         } header: {
             HStack {
                 Text("Coding agents")
@@ -93,10 +106,11 @@ struct AgentsPage: View {
             AccountCard(runtime: runtime, plan: .claude)
             AccountCard(runtime: runtime, plan: .codex)
         } header: { Text("Accounts") } footer: {
-            FooterText("Your plan’s limits, read every few minutes with the sign-in Claude Code or Codex already saved on this Mac. Read-only: Barista never changes, stores, or shares a login.")
+            FooterText("Hover to see the signed-in account. Click its label to set a nickname on this Mac. ChatGPT uses a separate profile unless you follow Codex.")
         }
         Section {
             ForEach(WatchedApp.all.filter(\.isInstalled), id: \.id) { app in
+                AccountBadge(runtime: runtime, profile: app == .cowork ? .claudeApp : .chatGPTApp)
                 DescribedToggle(title: app == .cowork ? "Claude app (Cowork)" : "ChatGPT app",
                                 detail: app == .cowork
                                     ? "Awake while Cowork, or anything else in the Claude app, is working."
@@ -122,6 +136,20 @@ struct AgentsPage: View {
                 }
             }
         } header: { Text("Other agents and scripts") }
+        Section("MCP permissions") {
+            Toggle("System health", isOn: $policy.system)
+            Toggle("Usage, limits and projects", isOn: $policy.usage)
+            Toggle("Read prompt text", isOn: $policy.prompts)
+            Toggle("Manage the client’s own sessions", isOn: $policy.sessionControl)
+            if policyFailure { Text("Could not save permissions. Previous settings restored.").foregroundStyle(.red) }
+            FooterText("Applies to all local MCP clients. When prompt access is enabled, a client can send prompt text to its model provider.")
+        }
+        .disabled(!runtime.agentAccess)
+        .onChange(of: policy) { value in
+            guard value != MCPPermissions.load() else { return }
+            do { try value.save(); policyFailure = false }
+            catch { policyFailure = true; policy = MCPPermissions.load() }
+        }
     }
 }
 
@@ -152,6 +180,9 @@ private struct AgentCard: View {
                     Text(name).font(.headline)
                     StatusPill(status: status)
                 }
+                if let profile = AccountProfile.cli(agent) {
+                    AccountBadge(runtime: runtime, profile: profile)
+                }
                 Spacer()
                 switch status {
                 case .connected:
@@ -170,6 +201,7 @@ private struct AgentCard: View {
                     Text("Not installed").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            ConnectionInspector(runtime: runtime, agent: agent)
             Text(detail(status)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if agent == .codex, status == .connected {
                 HStack(spacing: 6) {
@@ -307,28 +339,78 @@ struct SchedulePage: View {
 
 struct NotificationsPage: View {
     @ObservedObject var runtime: AppRuntime
+    @AppStorage("notifyAgentEnds") private var notifyAgentEnds = true
+    @AppStorage("timerWarnings") private var timerWarnings = false
+    @AppStorage("workloadAlerts") private var workloadAlerts = false
+    @AppStorage("alertSound") private var alertSound = true
+    @AppStorage("agentWarningCount") private var threshold = 5
+    @AppStorage("muteUntil") private var muteUntil = 0.0
+    @AppStorage("focusMode") private var focus = false
+    @AppStorage("quietEnabled") private var quiet = false
+    @AppStorage("quietStart") private var start = 22
+    @AppStorage("quietEnd") private var end = 7
     var body: some View {
         Section {
-            DescribedToggle(title: "When a session ends",
-                            detail: "A timer finished, an agent or command is done, or battery protection stopped things. Includes a button to keep awake another hour.",
+            PermissionRow(runtime: runtime, title: "Notification access", status: notificationText,
+                          needsAttention: runtime.notificationAuthorization == .denied, pane: .notifications)
+            TimelineView(.periodic(from: .now, by: 15)) { context in
+                let until = Date(timeIntervalSince1970: muteUntil)
+                HStack {
+                    Label(until > context.date ? "Muted until \(until.formatted(date: .omitted, time: .shortened))" :
+                            runtime.muted ? "Focus or quiet hours active" : "Routine alerts",
+                          systemImage: runtime.muted ? "bell.slash" : "bell")
+                    Spacer()
+                    if until > context.date {
+                        Button("Resume") { muteUntil = 0 }
+                    } else {
+                        Button("Mute for 1 hour") { muteUntil = context.date.addingTimeInterval(3600).timeIntervalSince1970 }
+                    }
+                }
+            }
+        }
+        Section("Sessions") {
+            DescribedToggle(title: "Session finished",
+                            detail: "When a timer, agent or command finishes, or battery protection stops a session.",
                             isOn: Binding(get: { runtime.notificationsEnabled }, set: { runtime.setNotifications($0) }))
-            DescribedToggle(title: "Limit alerts",
-                            detail: "When a Claude or ChatGPT limit is on pace to run out early, at 80% and 95%, when it’s used up, and when it resets.",
+            if runtime.notificationsEnabled {
+                Toggle("Include completed agent tasks", isOn: $notifyAgentEnds)
+                Toggle("Sound when a session ends", isOn: $alertSound)
+                Toggle("Remind me five minutes before a timer ends", isOn: $timerWarnings)
+                Toggle("Warn about heat, usage spikes and busy agents", isOn: $workloadAlerts)
+                if workloadAlerts { Stepper("Notify at \(threshold) concurrent agents", value: $threshold, in: 1...24) }
+            }
+        }.workspaceChange(runtime.notificationsEnabled).workspaceChange(workloadAlerts)
+        Section("Usage") {
+            DescribedToggle(title: "Plan limits",
+                            detail: "Early forecasts, 80% and 95% usage, exhaustion and resets.",
                             isOn: $runtime.limitAlerts)
-            DescribedToggle(title: "Weekly summary on Mondays",
-                            detail: "Last week’s active time, projects, and estimated cost.",
+            DescribedToggle(title: "Monday summary",
+                            detail: "Last week’s active time, projects and estimated API cost.",
                             isOn: $runtime.weeklySummary)
         }
         Section {
-            PermissionRow(runtime: runtime, title: "macOS permission", status: notificationText,
-                          needsAttention: runtime.notificationAuthorization == .denied, pane: .notifications)
-        }
+            Toggle("Mute routine alerts while keeping awake", isOn: $focus)
+            Toggle("Quiet hours", isOn: $quiet)
+            if quiet {
+                HStack {
+                    Picker("From", selection: $start) {
+                        ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)) }
+                    }
+                    Picker("Until", selection: $end) {
+                        ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)) }
+                    }
+                }
+                if start == end { Text("Select different hours to silence alerts.").font(.caption) }
+            }
+        } header: { Text("Focus") } footer: {
+            FooterText("Battery protection can still notify you when session alerts are enabled.")
+        }.workspaceChange(quiet)
     }
     private var notificationText: String {
         switch runtime.notificationAuthorization {
         case .authorized, .provisional, .ephemeral: "Allowed"
         case .denied: "Turned off in System Settings"
-        default: "Not asked yet. Turn on one of the notifications above."
+        default: "Enable an alert to request permission."
         }
     }
 }
@@ -416,7 +498,7 @@ struct AboutPage: View {
             ForEach(session.history.prefix(8)) { completion in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(completion.title).lineLimit(1)
+                        Text(runtime.privacyMode ? "Private session" : completion.title).lineLimit(1)
                         Text(completion.reason.label).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -466,31 +548,80 @@ struct FooterText: View {
 private struct AccountCard: View {
     @ObservedObject var runtime: AppRuntime
     let plan: UsageAgent
+    @State private var signingIn = false
+    @State private var status: String?
 
     var body: some View {
         let limits = runtime.usage?.limits.first { $0.agent == plan }
-        let on = plan == .claude ? runtime.claudeAccountLimits : runtime.codexAccountLimits
-        HStack(spacing: 10) {
-            VendorLogo(vendor: VendorLogo.vendor(plan), fallback: plan == .claude ? "asterisk" : "bubble.left.and.text.bubble.right", size: 20)
-                .frame(width: 32, height: 32)
-                .background(.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(.primary.opacity(0.1)))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(plan == .claude ? "Claude" : "ChatGPT").font(.headline)
-                Text(detail(limits, on: on)).font(.caption).foregroundStyle(.secondary)
+        let claude = plan == .claude
+        let enabled = claude ? runtime.claudeAccountLimits : runtime.codexAccountLimits
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VendorLogo(vendor: VendorLogo.vendor(plan), fallback: claude ? "asterisk" : "bubble.left.and.text.bubble.right", size: 18)
+                Text(claude ? "Claude" : "ChatGPT").font(.headline)
+                AccountBadge(runtime: runtime, profile: claude ? .claude : runtime.followCodex ? .codex : .chatGPT)
+                    .id(claude ? "claude" : runtime.followCodex ? "codex" : "chatgpt")
+                Spacer()
+                if let source = limits?.source, let date = limits?.observedAt {
+                    Text("\(source) · \(date.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary)
+                }
             }
-            Spacer()
-            Toggle("", isOn: plan == .claude ? $runtime.claudeAccountLimits : $runtime.codexAccountLimits).labelsHidden()
+            if claude {
+                Toggle("Show limits reported by Claude Code", isOn: $runtime.claudeAccountLimits)
+                HStack {
+                    Button("Sign in with Claude Code…") { login() }.disabled(signingIn)
+                    if ClaudeStatusLine.status() == .notConnected {
+                        Button("Connect status line") { runtime.addClaudeStatusLine() }
+                    }
+                    Button("Refresh") { runtime.refreshUsage(force: true) }
+                }
+                if let status { Text(status).font(.caption) }
+                Text("Sign-in changes Claude Code’s account. Limits update after its next response.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Toggle("Follow my existing Codex account", isOn: $runtime.followCodex)
+                    .disabled(runtime.isFetchingCodexLimits)
+                HStack {
+                    if !runtime.followCodex && !runtime.hasSeparateProfile {
+                        Button("Sign in with ChatGPT…") { runtime.fetchCodexAccountLimits(force: true, action: .login) }
+                    }
+                    if runtime.hasSeparateProfile || (!runtime.followCodex && enabled) {
+                        Button("Sign out of Barista profile") { runtime.fetchCodexAccountLimits(force: true, action: .logout) }
+                    }
+                    Button("Refresh") { runtime.fetchCodexAccountLimits(force: true) }.disabled(!enabled)
+                    if runtime.isFetchingCodexLimits { ProgressView().controlSize(.small) }
+                }
+                if let message = runtime.accountMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
+                Text("Local Codex activity is tracked separately. Disconnecting a profile keeps your original Codex login intact.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
-        .padding(.vertical, 4)
+        .disabled(!claude && runtime.isFetchingCodexLimits)
+        .padding(.vertical, 5)
     }
-    private func detail(_ limits: PlanLimits?, on: Bool) -> String {
-        guard on else { return "Off. Turn on to see this plan’s limits." }
-        guard let limits, let observed = limits.observedAt else {
-            return plan == .claude ? "Signs in with Claude Code’s saved login. Run Claude Code once if this stays empty."
-                                   : "Signs in with Codex’s saved login. Run Codex once if this stays empty."
+    private func login() {
+        guard let binary = ProviderSession.executable("claude") else {
+            status = "Install Claude Code, then use its /login command."
+            return
         }
-        let planName = limits.plan.map { " · \($0)" } ?? ""
-        return "Signed in\(planName) · updated \(observed.formatted(.relative(presentation: .named)))"
+        signingIn = true
+        status = "Complete sign-in in Claude Code’s browser window."
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = ["auth", "login"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            Task {
+                for _ in 0..<180 where process.isRunning { try? await Task.sleep(for: .seconds(1)) }
+                if process.isRunning { process.terminate() }
+                signingIn = false
+                if !process.isRunning && process.terminationStatus == 0 {
+                    status = "Claude Code signed in."
+                    runtime.claudeAccountLimits = true
+                } else { status = "Sign-in did not finish. Use /login in Claude Code." }
+            }
+        } catch { signingIn = false; status = "Could not open Claude Code." }
     }
 }

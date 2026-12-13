@@ -6,6 +6,7 @@ import SwiftUI
 /// This Mac, live: CPU, GPU, memory, network, storage, battery, and health, with the last few minutes charted.
 struct SystemView: View {
     @ObservedObject var runtime: AppRuntime
+    @AppStorage("privacyMode") private var privacy = false
     private let accent = CoffeeTheme.accent
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
 
@@ -24,6 +25,10 @@ struct SystemView: View {
                               detail: runtime.metrics.map { "\(bytes($0.memoryUsed)) of \(bytes($0.memoryTotal)) · pressure \($0.memoryPressure) · swap \(bytes($0.swapUsed))" } ?? "",
                               series: { $0.memoryPercent }, max: 100)
                     networkCard
+                }
+                if let first = runtime.metricsHistory.first {
+                    Text("Samples since \(first.date.formatted(date: .omitted, time: .standard)) while monitoring · up to six minutes")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 storageCard
                 batteryCard
@@ -45,7 +50,7 @@ struct SystemView: View {
                 .frame(width: 58, height: 58)
                 .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
-                Text(Host.current().localizedName ?? "This Mac").font(.title2.weight(.semibold))
+                Text(privacy ? "This Mac" : (Host.current().localizedName ?? "This Mac")).font(.title2.weight(.semibold))
                 Text("macOS \(ProcessInfo.processInfo.operatingSystemVersionString) · \(Self.chip) · \(bytes(ProcessInfo.processInfo.physicalMemory)) memory")
                     .foregroundStyle(.secondary)
             }
@@ -203,6 +208,6 @@ struct SystemView: View {
         sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0)
         var buffer = [CChar](repeating: 0, count: max(1, size))
         sysctlbyname("machdep.cpu.brand_string", &buffer, &size, nil, 0)
-        return String(cString: buffer)
+        return String(decoding: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }()
 }

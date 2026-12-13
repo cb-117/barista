@@ -148,8 +148,8 @@ public enum ClaudeLimits {
         try? data.write(to: statusLineFile, options: .atomic)
     }
 
-    static func current(now: Date) -> PlanLimits {
-        let candidates = [ClaudeAccount.current(now: now), fromStatusLine(now: now), fromApp(now: now)].compactMap { $0 }
+    public static func current(now: Date) -> PlanLimits {
+        let candidates = [fromStatusLine(now: now), fromApp(now: now)].compactMap { $0 }
         guard var newest = candidates.max(by: { ($0.observedAt ?? .distantPast) < ($1.observedAt ?? .distantPast) }) else {
             return .unavailable(.claude, name: "Claude plan")
         }
@@ -199,300 +199,6 @@ public enum ClaudeLimits {
     }
 }
 
-/// Claude plan limits from the user's Claude account, as the Claude app's Settings → Usage shows them.
-/// The Barista app fetches in the background (at most every 5 minutes); `barista limits refresh` is the only
-/// other fetch. Uses Claude Code's saved login read-only: never refreshed, written, or logged.
-public enum ClaudeAccount {
-    static var resultFile: URL { UsageLocations.dataDirectory.appendingPathComponent("claude-account-limits.json") }
-    static let defaultEndpoint = URL(string: "https://api.anthropic.com/api/oauth/usage")!
-    /// Results older than this are not shown.
-    static let maxAge: TimeInterval = 3600
-
-    /// The test credentials file, if one is configured.
-    private static var testCredentials: String? {
-        guard let path = ProcessInfo.processInfo.environment["BARISTA_CLAUDE_CREDENTIALS"], !path.isEmpty else { return nil }
-        return path
-    }
-    /// The endpoint override applies only with test credentials, so nothing can redirect a real login.
-    static var endpoint: URL {
-        guard testCredentials != nil, let override = ProcessInfo.processInfo.environment["BARISTA_CLAUDE_USAGE_URL"],
-              !override.isEmpty, let url = URL(string: override) else { return defaultEndpoint }
-        return url
-    }
-
-    public enum Outcome: Sendable, Equatable {
-        case updated, noLogin, loginExpired
-        /// macOS needs your permission to read Claude Code's login (background reads never ask).
-        case needsPermission
-        /// You denied or cancelled the Keychain prompt.
-        case denied
-        case unreachable(String)
-        case httpStatus(Int)
-        public var ok: Bool { self == .updated }
-        public var message: String {
-            switch self {
-            case .updated: "Claude account limits updated."
-            case .noLogin: "No Claude Code login found."
-            case .loginExpired: "Claude Code\u{2019}s login has expired. Open Claude Code to renew it."
-            case .needsPermission: "Barista needs your permission to read Claude Code\u{2019}s login. Click Allow access in Usage & Limits."
-            case .denied: "Access to Claude Code\u{2019}s login was denied. Click Allow access in Usage & Limits to try again."
-            case .unreachable(let detail): "Couldn\u{2019}t reach Anthropic (\(detail))."
-            case .httpStatus(let status): "Anthropic replied \(status)."
-            }
-        }
-    }
-
-    enum Credential: Equatable {
-        case token(String, expires: Date)
-        case noLogin, expired, needsPermission, denied
-    }
-
-    /// The token stays in memory until it expires, so the Keychain is read rarely. Never written anywhere.
-    private final class TokenCache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value: (token: String, expires: Date)?
-        func get(now: Date) -> String? {
-            lock.lock(); defer { lock.unlock() }
-            guard let value, value.expires.timeIntervalSince(now) > 60 else { return nil }
-            return value.token
-        }
-        func set(_ token: String, expires: Date) { lock.lock(); value = (token, expires); lock.unlock() }
-        func clear() { lock.lock(); value = nil; lock.unlock() }
-    }
-    private static let cache = TokenCache()
-
-    /// Reads Claude Code's login. `interactive` allows macOS's Keychain prompt; background reads never show it.
-    static func credential(interactive: Bool, now: Date = Date()) -> Credential {
-        if testCredentials == nil, let token = cache.get(now: now) {
-            return .token(token, expires: now.addingTimeInterval(61))
-        }
-        let data: Data
-        if let path = testCredentials {
-            guard let file = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return .noLogin }
-            data = file
-        } else {
-            switch readKeychain(interactive: interactive) {
-            case .success(let found): data = found
-            case .failure(let failure): return failure.credential
-            }
-        }
-        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let oauth = object["claudeAiOauth"] as? [String: Any],
-              let token = oauth["accessToken"] as? String, AccountRequest.headerSafe(token) else { return .noLogin }
-        guard let expiresMs = (oauth["expiresAt"] as? NSNumber)?.doubleValue else { return .expired }
-        let expires = Date(timeIntervalSince1970: expiresMs / 1000)
-        guard expires.timeIntervalSince(now) > 60 else { return .expired }
-        if testCredentials == nil { cache.set(token, expires: expires) }
-        return .token(token, expires: expires)
-    }
-
-    /// Reads the item with /usr/bin/security, the tool Claude Code itself uses to save and read it. The item's
-    /// access list trusts that tool, so macOS never asks. Reading it directly (SecItemCopyMatching) made macOS
-    /// ask for Barista, again after every update, since each build has a new ad-hoc signature.
-    private static func readKeychain(interactive: Bool) -> Result<Data, CredentialFailure> {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-        process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { return .failure(CredentialFailure(.denied)) }
-        // If macOS ever does ask (an item Claude Code didn't save), a background read gives up rather than wait.
-        let timeout = DispatchWorkItem { process.terminate() }
-        DispatchQueue.global().asyncAfter(deadline: .now() + (interactive ? 120 : 10), execute: timeout)
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        timeout.cancel()
-        switch process.terminationStatus {
-        case 0: return .success(data)
-        case 44: return .failure(CredentialFailure(.noLogin)) // errSecItemNotFound
-        default: return .failure(CredentialFailure(interactive ? .denied : .needsPermission))
-        }
-    }
-
-    private struct CredentialFailure: Error {
-        let credential: Credential
-        init(_ credential: Credential) { self.credential = credential }
-    }
-
-    /// Asks Anthropic for the account's current limits and saves them. Keeps the old result on any failure.
-    public static func refresh(interactive: Bool = false) async -> Outcome {
-        let token: String
-        switch credential(interactive: interactive) {
-        case .token(let value, _): token = value
-        case .noLogin: return .noLogin
-        case .expired: return .loginExpired
-        case .needsPermission: return .needsPermission
-        case .denied: return .denied
-        }
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-        request.setValue("Barista/\(BaristaVersion.current)", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let usage: [String: Any]
-        switch await AccountRequest.json(request) {
-        case .success(let object): usage = object
-        case .failure(.unreachable(let detail)): return .unreachable(detail)
-        case .failure(.status(let status)): return .httpStatus(status)
-        }
-        do {
-            let object: [String: Any] = ["observedAt": UsageStore.formatDate(Date()), "usage": cachedUsage(usage)]
-            let saved = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-            try FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
-            try saved.write(to: resultFile, options: .atomic)
-        } catch {
-            return .unreachable("couldn\u{2019}t save the result")
-        }
-        return .updated
-    }
-
-    /// Keep the response shape older versions read, and only the fields used by windows(_:now:).
-    private static func cachedUsage(_ usage: [String: Any]) -> [String: Any] {
-        func fields(_ object: [String: Any], numbers: [String] = [], strings: [String] = []) -> [String: Any] {
-            var kept: [String: Any] = [:]
-            for key in numbers {
-                if let number = object[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { kept[key] = number }
-            }
-            for key in strings { kept[key] = object[key] as? String }
-            return kept
-        }
-        var kept: [String: Any] = [:]
-        if let limits = usage["limits"] as? [[String: Any]] {
-            kept["limits"] = limits.map { limit in
-                var row = fields(limit, numbers: ["percent"], strings: ["kind", "resets_at"])
-                if limit["kind"] as? String == "weekly_scoped", let scope = limit["scope"] as? [String: Any] {
-                    var label = fields(scope, strings: ["surface"])
-                    if let model = scope["model"] as? [String: Any] { label["model"] = fields(model, strings: ["display_name"]) }
-                    row["scope"] = label
-                }
-                return row
-            }
-        } else {
-            for key in ["five_hour", "seven_day"] {
-                if let window = usage[key] as? [String: Any] { kept[key] = fields(window, numbers: ["utilization"], strings: ["resets_at"]) }
-            }
-        }
-        if let spend = usage["spend"] as? [String: Any], let enabled = spend["enabled"] as? NSNumber,
-           CFGetTypeID(enabled) == CFBooleanGetTypeID(), enabled.boolValue {
-            var extra = fields(spend, numbers: ["percent"])
-            extra["enabled"] = true
-            for key in ["used", "limit"] {
-                if let money = spend[key] as? [String: Any] { extra[key] = fields(money, numbers: ["amount_minor", "exponent"]) }
-            }
-            kept["spend"] = extra
-        }
-        return kept
-    }
-
-    /// Turning the setting off: forget the saved result and the in-memory token.
-    public static func forget() {
-        cache.clear()
-        try? FileManager.default.removeItem(at: resultFile)
-    }
-
-    static func current(now: Date) -> PlanLimits? {
-        guard let data = try? Data(contentsOf: resultFile),
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let observed = (object["observedAt"] as? String).flatMap(UsageStore.parseDate),
-              let usage = object["usage"] as? [String: Any],
-              now.timeIntervalSince(observed) <= maxAge else { return nil }
-        return PlanLimits(agent: .claude, name: "Claude plan", source: "Claude account", observedAt: observed,
-                          plan: nil, credits: nil, windows: windows(usage, now: now))
-    }
-
-    static func windows(_ usage: [String: Any], now: Date) -> [LimitWindow] {
-        let date = { (value: Any?) in (value as? String).flatMap(UsageStore.parseDate) }
-        var windows: [LimitWindow] = []
-        if let limits = usage["limits"] as? [[String: Any]] {
-            for limit in limits {
-                guard let kind = limit["kind"] as? String, let percent = (limit["percent"] as? NSNumber)?.doubleValue else { continue }
-                let resets = date(limit["resets_at"])
-                switch kind {
-                case "session":
-                    windows.append(PlanLimits.window(id: "five_hour", minutes: 300, usedPercent: percent, resetsAt: resets, now: now, label: "Session"))
-                case "weekly_all":
-                    windows.append(PlanLimits.window(id: "seven_day", minutes: 10080, usedPercent: percent, resetsAt: resets, now: now, label: "Weekly"))
-                case "weekly_scoped":
-                    let scope = limit["scope"] as? [String: Any]
-                    let name = ((scope?["model"] as? [String: Any])?["display_name"] as? String) ?? (scope?["surface"] as? String) ?? "Scoped"
-                    let id = "seven_day_" + name.lowercased().replacingOccurrences(of: " ", with: "_")
-                    windows.append(PlanLimits.window(id: id, minutes: 10080, usedPercent: percent, resetsAt: resets, now: now, label: "Weekly · \(name)"))
-                default:
-                    windows.append(PlanLimits.window(id: kind, minutes: nil, usedPercent: percent, resetsAt: resets, now: now,
-                                                     label: kind.replacingOccurrences(of: "_", with: " ")))
-                }
-            }
-        } else {
-            for (key, id, label, minutes) in [("five_hour", "five_hour", "Session", 300), ("seven_day", "seven_day", "Weekly", 10080)] {
-                guard let raw = usage[key] as? [String: Any], let used = (raw["utilization"] as? NSNumber)?.doubleValue else { continue }
-                windows.append(PlanLimits.window(id: id, minutes: minutes, usedPercent: used, resetsAt: date(raw["resets_at"]), now: now, label: label))
-            }
-        }
-        if let spend = usage["spend"] as? [String: Any], spend["enabled"] as? Bool == true {
-            let money = { (value: Any?) -> Double? in
-                guard let raw = value as? [String: Any], let amount = (raw["amount_minor"] as? NSNumber)?.doubleValue else { return nil }
-                return amount / pow(10, (raw["exponent"] as? NSNumber)?.doubleValue ?? 2)
-            }
-            var extra = PlanLimits.window(id: "extra_usage", minutes: nil, usedPercent: (spend["percent"] as? NSNumber)?.doubleValue ?? 0,
-                                          resetsAt: nil, now: now, label: "Extra usage")
-            extra.usedUSD = money(spend["used"])
-            extra.limitUSD = money(spend["limit"])
-            windows.append(extra)
-        }
-        return windows
-    }
-}
-
-/// Barista's own requests: one that carries a saved login to the service that issued it, and the
-/// active-user ping. No redirects are followed (a redirect is a failure, so a header never reaches
-/// another host), and no cookies or cache are kept.
-enum AccountRequest {
-    static func headerSafe(_ value: String) -> Bool {
-        !value.isEmpty && !value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
-    }
-
-    enum Failure: Error {
-        case unreachable(String)
-        case status(Int)
-    }
-
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
-    /// A session for one request; invalidate it afterwards.
-    static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCache = nil
-        configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
-        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
-    }
-
-    /// The response's JSON object, or why there isn't one. Anything but HTTP 200 with a JSON object fails.
-    static func json(_ request: URLRequest) async -> Result<[String: Any], Failure> {
-        let session = session()
-        defer { session.finishTasksAndInvalidate() }
-        let data: Data, response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            return .failure(.unreachable((error as? URLError).map { "\($0.code.rawValue)" } ?? "network error"))
-        }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return .failure(.status(status))
-        }
-        return .success(object)
-    }
-}
-
 /// The Claude plan's name, from the profile Claude Code keeps on this computer. No network request.
 enum ClaudeProfile {
     static var file: URL {
@@ -523,112 +229,113 @@ enum ClaudeProfile {
     }
 }
 
-/// ChatGPT plan limits from the user's ChatGPT account, as Codex's own /status shows them.
-/// The Barista app fetches in the background (at most every 5 minutes); `barista limits refresh --agent codex`
-/// is the only other fetch. Uses Codex's saved login read-only: never refreshed, written, or logged.
+/// Codex owns the browser login and credentials. Only approved limits are saved by Barista.
 public enum CodexAccount {
     static var resultFile: URL { UsageLocations.dataDirectory.appendingPathComponent("codex-account-limits.json") }
-    static let defaultEndpoint = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
-    /// Results older than this are not shown.
     static let maxAge: TimeInterval = 3600
-
-    /// The test login file, if one is configured.
-    private static var testAuth: String? {
-        guard let path = ProcessInfo.processInfo.environment["BARISTA_CODEX_AUTH"], !path.isEmpty else { return nil }
-        return path
-    }
-    static var authFile: URL {
-        testAuth.map { URL(fileURLWithPath: $0) } ?? UsageLocations.codexHome.appendingPathComponent("auth.json")
-    }
-    /// The endpoint override applies only with a test login file, so nothing can redirect a real login.
-    static var endpoint: URL {
-        guard testAuth != nil, let override = ProcessInfo.processInfo.environment["BARISTA_CODEX_USAGE_URL"],
-              !override.isEmpty, let url = URL(string: override) else { return defaultEndpoint }
-        return url
-    }
-
-    public enum Outcome: Sendable, Equatable {
-        case updated, noLogin, loginExpired
-        case unreachable(String)
-        case httpStatus(Int)
-        public var ok: Bool { self == .updated }
+    public enum Action: Sendable { case login, refresh, logout }
+    public enum Outcome: Sendable {
+        case updated, signedOut, missing, failed, connected
+        public var ok: Bool { self == .updated || self == .signedOut }
         public var message: String {
             switch self {
+            case .connected: "Signed in. Limits are unavailable. Try refreshing later."
             case .updated: "ChatGPT account limits updated."
-            case .noLogin: "No Codex login found."
-            case .loginExpired: "Codex\u{2019}s login has expired. Open Codex to renew it."
-            case .unreachable(let detail): "Couldn\u{2019}t reach ChatGPT (\(detail))."
-            case .httpStatus(let status): "ChatGPT replied \(status)."
+            case .signedOut: "Signed out of Barista’s ChatGPT connection."
+            case .missing: "Install the Codex CLI to connect ChatGPT."
+            case .failed: "ChatGPT could not connect. Check your Codex installation and sign-in."
             }
         }
     }
 
-    enum Credential: Equatable {
-        case token(String, account: String?)
-        case noLogin, expired
-    }
-
-    /// Reads Codex's login. An API-key login has no ChatGPT plan to ask about.
-    static func credential(now: Date = Date()) -> Credential {
-        guard let data = try? Data(contentsOf: authFile),
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let tokens = object["tokens"] as? [String: Any],
-              let token = tokens["access_token"] as? String, AccountRequest.headerSafe(token) else { return .noLogin }
-        if let expires = expiry(ofJWT: token), expires.timeIntervalSince(now) <= 60 { return .expired }
-        let account = (tokens["account_id"] as? String).flatMap { AccountRequest.headerSafe($0) ? $0 : nil }
-        return .token(token, account: account)
-    }
-
-    /// A JWT's `exp`, read locally from its payload; nil when the token isn't a JWT with one.
-    static func expiry(ofJWT token: String) -> Date? {
-        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count >= 2 else { return nil }
-        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
-        guard let data = Data(base64Encoded: payload),
-              let claims = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let exp = (claims["exp"] as? NSNumber)?.doubleValue else { return nil }
-        return Date(timeIntervalSince1970: exp)
-    }
-
-    /// Asks ChatGPT for the account's current limits and saves them. Keeps the old result on any failure.
-    public static func refresh() async -> Outcome {
-        let token: String, account: String?
-        switch credential() {
-        case .token(let value, let id): (token, account) = (value, id)
-        case .noLogin: return .noLogin
-        case .expired: return .loginExpired
-        }
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        if let account { request.setValue(account, forHTTPHeaderField: "ChatGPT-Account-Id") }
-        request.setValue("Barista/\(BaristaVersion.current)", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let response: [String: Any]
-        switch await AccountRequest.json(request) {
-        case .success(let object): response = object
-        case .failure(.unreachable(let detail)): return .unreachable(detail)
-        case .failure(.status(let status)): return .httpStatus(status)
-        }
-        // The response also carries the account's email and IDs. Only the limits are kept.
-        var usage: [String: Any] = [:]
-        for key in ["plan_type", "rate_limit", "credits"] {
-            if let value = response[key] { usage[key] = value }
-        }
+    static func openServer(binary: URL, follow: Bool, timeout: Double) throws -> ProviderSession {
+        let profile = UsageLocations.dataDirectory.appendingPathComponent("codex-profile")
+        let args = follow ? ["app-server"] : ["app-server", "-c", "cli_auth_credentials_store=\"keyring\""]
+        let server = try ProviderSession(executable: binary, arguments: args, home: follow ? nil : profile, timeout: timeout)
         do {
-            let object: [String: Any] = ["observedAt": UsageStore.formatDate(Date()), "usage": usage]
-            let saved = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-            try FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
-            try saved.write(to: resultFile, options: .atomic)
+            try server.send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "barista", "title": "Barista", "version": BaristaVersion.current]]])
+            _ = try server.reply(id: 1)
+            try server.send(["method": "initialized"])
+            return server
         } catch {
-            return .unreachable("couldn\u{2019}t save the result")
+            server.close()
+            throw error
         }
-        return .updated
+    }
+
+    public static func refresh(action: Action = .refresh, follow: Bool = false, followingExisting: Bool = false,
+                               openBrowser: (@Sendable (URL) -> Void)? = nil) -> Outcome {
+        guard let binary = ProviderSession.executable("codex") else { return .missing }
+        guard !follow || action == .refresh else { return .failed }
+        var connected = false
+        do {
+            let server = try openServer(binary: binary, follow: follow, timeout: action == .login ? 180 : 15)
+            defer { server.close() }
+            switch action {
+            case .login:
+                try server.send(["id": 2, "method": "account/login/start", "params": ["type": "chatgpt"]])
+                let response = try server.reply(id: 2)
+                guard let id = response["loginId"] as? String, let value = response["authUrl"] as? String,
+                      let url = URL(string: value), url.scheme == "https", url.user == nil,
+                      ["auth.openai.com", "chatgpt.com", "auth0.openai.com"].contains(url.host ?? ""),
+                      let openBrowser else { return .failed }
+                openBrowser(url)
+                while true {
+                    guard let rpc = try JSONSerialization.jsonObject(with: server.line()) as? [String: Any],
+                          rpc["method"] as? String == "account/login/completed",
+                          let params = rpc["params"] as? [String: Any], params["loginId"] as? String == id else { continue }
+                    guard params["success"] as? Bool == true else { return .failed }
+                    connected = true
+                    try FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
+                    try Data(#"{"follow":false}"#.utf8).write(to: resultFile, options: .atomic)
+                    break
+                }
+            case .logout:
+                try server.send(["id": 2, "method": "account/logout"])
+                _ = try server.reply(id: 2)
+                if !followingExisting { forget() }
+                return .signedOut
+            case .refresh: break
+            }
+            try server.send(["id": 3, "method": "account/rateLimits/read"])
+            guard let limits = try server.reply(id: 3)["rateLimits"] as? [String: Any] else { return connected ? .connected : .failed }
+            var windows: [String: Any] = [:]
+            for key in ["primary", "secondary"] {
+                guard let raw = limits[key] as? [String: Any], let used = raw["usedPercent"] as? Double,
+                      (0...100).contains(used) else { continue }
+                var window: [String: Any] = ["used_percent": used]
+                if let minutes = raw["windowDurationMins"] as? Int, (1...525600).contains(minutes) {
+                    window["limit_window_seconds"] = minutes * 60
+                }
+                if let reset = raw["resetsAt"] as? Int { window["reset_at"] = reset }
+                windows[key + "_window"] = window
+            }
+            var usage: [String: Any] = ["rate_limit": windows]
+            if let plan = limits["planType"] as? String { usage["plan_type"] = plan }
+            if let credits = limits["credits"] as? [String: Any] {
+                usage["credits"] = ["balance": credits["balance"] as? String ?? "", "unlimited": credits["unlimited"] as? Bool ?? false]
+            }
+            guard !windows.isEmpty || usage["credits"] != nil else { return connected ? .connected : .failed }
+            let object: [String: Any] = ["observedAt": UsageStore.formatDate(Date()), "usage": usage, "follow": follow]
+            try FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: resultFile, options: .atomic)
+            return .updated
+        } catch { return connected ? .connected : .failed }
     }
 
     /// Turning the setting off: forget the saved result.
     public static func forget() {
         try? FileManager.default.removeItem(at: resultFile)
+    }
+
+    /// A separate profile never borrows windows from the user's ordinary Codex sessions.
+    static func selected(now: Date, logged: PlanLimits?) -> PlanLimits? {
+        guard let data = try? Data(contentsOf: resultFile) else { return logged }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let saved = current(now: now)
+        guard object["follow"] as? Bool == true else { return saved }
+        return [saved, logged].compactMap { $0 }
+            .max { ($0.observedAt ?? .distantPast) < ($1.observedAt ?? .distantPast) }
     }
 
     static func current(now: Date) -> PlanLimits? {

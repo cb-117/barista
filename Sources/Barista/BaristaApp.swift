@@ -79,7 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let tab = UsageTab.allCases.first(where: { $0.title.lowercased() == CommandLine.arguments[index + 1] }) {
             DispatchQueue.main.async { [weak self] in self?.mainWindow.show(tab: tab) }
         }
-        if !CommandLine.arguments.contains("--background") && !launchedAsLoginItem {
+        if CommandLine.arguments.contains("--dashboard") {
+            DispatchQueue.main.async { [weak self] in self?.mainWindow.show(page: .dashboard) }
+        } else if !CommandLine.arguments.contains("--background") && !launchedAsLoginItem {
             DispatchQueue.main.async { [weak self] in self?.showPanel() }
         }
     }
@@ -117,10 +119,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateStatus() {
         guard let button = item?.button else { return }
         let active = runtime.session.isActive
-        let title = active && runtime.showCountdown ? " \(runtime.session.menuBarCountdown)" : ""
+        let agents = runtime.session.sessions.filter { $0.source == .agent }.count
+        let peak = runtime.usage?.limits.flatMap(\.windows).map(\.usedPercent).max()
+        let percent = peak.map { "\($0 >= 95 ? "! " : "")\(Int($0.rounded()))%" }
+        let clock = active ? runtime.session.menuBarCountdown : nil
+        let count = agents > 0 ? "\(agents) AI" : nil
+        let details: [String?] = switch runtime.menuDetail {
+        case "agents": [count]
+        case "capacity": [percent]
+        case "combined": [runtime.session.manualSession == nil ? nil : clock, count, percent]
+        default: [clock]
+        }
+        let title = runtime.showCountdown ? details.compactMap { $0 }.map { " " + $0 }.joined() : ""
         let tip: String
-        if runtime.clickToToggle {
-            let state = runtime.session.manualSession != nil ? "Awake · Click to let your Mac sleep" : "Click to keep your Mac awake"
+        if runtime.privacyMode {
+            tip = active ? "Barista · Awake" : "Barista · Resting"
+        } else if runtime.clickToToggle {
+            let state = runtime.session.manualSession != nil ? "Awake · Click to stop your timer" : "Click to keep your Mac awake"
             let others = runtime.session.sessions.filter { $0.source != .manual }.map(\.title)
             tip = ([state] + others).joined(separator: " · ") + "\nOption-click for the panel. Right-click for timers."
         } else {
@@ -132,10 +147,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard status != shownStatus else { return }
         let wasActive = shownStatus.map { $0[0] == "1" }
         shownStatus = status
-        // One-click mode pours the coffee in (or drains it) instead of swapping the cup.
+        // Animate state changes, including leases started through hooks.
         // Other updates (title, tooltip, session count) leave a pour in progress alone.
         if wasActive != active {
-            if wasActive != nil, runtime.clickToToggle, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if wasActive != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 animateCup(to: active ? 1 : 0)
             } else {
                 setCupLevel(active ? 1 : 0)
@@ -268,10 +283,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(.separator())
             menu.addItem(header("Also keeping your Mac awake"))
             for lease in tasks {
-                let row = NSMenuItem(title: lease.title, action: nil, keyEquivalent: "")
-                row.image = NSImage(systemSymbolName: Self.symbol(for: lease), accessibilityDescription: nil)
+                let row = NSMenuItem(title: runtime.privacyMode ? "Private task" : lease.title, action: nil, keyEquivalent: "")
+                if !runtime.privacyMode, let vendor = VendorLogo.forSession(lease.title),
+                   let image = VendorLogo.image(vendor, dark: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)?.copy() as? NSImage {
+                    image.size = NSSize(width: 16, height: 16)
+                    row.image = image
+                } else {
+                    row.image = NSImage(systemSymbolName: Self.symbol(for: lease), accessibilityDescription: nil)
+                }
                 let submenu = NSMenu()
-                submenu.addItem(note(Self.describe(lease)))
+                submenu.addItem(note(runtime.privacyMode ? "Task active" : Self.describe(lease)))
                 submenu.addItem(action("Let Mac Sleep (work keeps running)", symbol: "moon") { session.cancel(id: lease.id) })
                 row.submenu = submenu
                 menu.addItem(row)

@@ -118,6 +118,21 @@ struct CoffeeCLI {
                 return
             }
             if options.command == "mcp" {
+                if !options.positionals.isEmpty {
+                    try options.validate(values: ["--agent"], positionalCount: 1)
+                    guard let agent = HookAgent(rawValue: options.values["--agent"] ?? ""), agent != .grok else {
+                        throw CoffeeError.message("Choose --agent claude, codex, cursor or copilot.")
+                    }
+                    let cli = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
+                    switch options.positionals[0] {
+                    case "install": try MCPConfig.install(agent, cliPath: cli)
+                    case "uninstall": try MCPConfig.uninstall(agent)
+                    case "status": break
+                    default: throw CoffeeError.message("Use barista mcp install|uninstall|status --agent NAME")
+                    }
+                    print(MCPConfig.status(agent, cliPath: cli).rawValue)
+                    return
+                }
                 try options.validate()
                 MCPServer(connection: connection).run()
                 return
@@ -129,11 +144,10 @@ struct CoffeeCLI {
                 let ok: Bool, message: String
                 switch options.values["--agent"] ?? "claude" {
                 case "claude":
-                    // An explicit command, so macOS may ask for Keychain access; the app's background reads never do.
-                    let outcome = runBlocking { await ClaudeAccount.refresh(interactive: true) }
-                    (ok, message) = (outcome.ok, outcome.message)
+                    ok = ClaudeLimits.current(now: Date()).available
+                    message = ok ? "Claude Code limits refreshed." : "Run Claude Code with the Barista status line to report limits."
                 case "codex":
-                    let outcome = runBlocking { await CodexAccount.refresh() }
+                    let outcome = CodexAccount.refresh()
                     (ok, message) = (outcome.ok, outcome.message)
                 default: throw CoffeeError.message("--agent must be claude or codex.")
                 }
@@ -243,7 +257,7 @@ struct CoffeeCLI {
                     guard let agent = HookAgent(rawValue: name) else { throw CoffeeError.message("--agent must be claude, codex, cursor, copilot, or grok.") }
                     agents = [agent]
                 } else {
-                    agents = HookAgent.allCases.filter(\.isInstalled)
+                    agents = HookAgent.supported.filter(\.isInstalled)
                 }
                 for agent in agents {
                     try AgentHooks.install(cliPath: cli, agent: agent)
@@ -281,7 +295,7 @@ struct CoffeeCLI {
                     if commands.isEmpty { print("Not connected") }
                     else if AgentHooks.isFullyInstalled(cliPath: cli, agent: agent, settings: url) { print("Connected: \(commands.joined(separator: ", "))") }
                     else { print("Needs repair (incomplete or another copy): run barista hooks install\(agent == .claude ? "" : " --agent \(agent.rawValue)")") }
-                default: throw CoffeeError.message("Use: barista hooks install|uninstall|status [--agent claude|codex|cursor|copilot|grok] [--settings PATH]")
+                default: throw CoffeeError.message("Use: barista hooks install|uninstall|status [--agent claude|codex|copilot|grok] [--settings PATH]")
                 }
                 return
             }
@@ -455,8 +469,9 @@ struct CoffeeCLI {
     barista history [--json]
     barista run [--name "Build"] [--display] [--max-awake 28800] -- COMMAND [ARG ...]
     barista mcp
-    barista hooks install|uninstall|status [--agent claude|codex|cursor|copilot|grok] [--settings PATH]
-    barista setup [--agent claude|codex|cursor|copilot|grok]
+    barista mcp install|uninstall|status --agent claude|codex|copilot
+    barista hooks install|uninstall|status [--agent claude|codex|copilot|grok] [--settings PATH]
+    barista setup [--agent claude|codex|copilot|grok]
     barista usage [--period today|week|month|all] [--json]
     barista report [--period today|week|month|all] [--output PATH] [--no-open] [--json]
     barista limits refresh [--agent claude|codex] [--json]

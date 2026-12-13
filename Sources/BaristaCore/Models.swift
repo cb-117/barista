@@ -118,4 +118,3 @@ public enum CoffeeError: LocalizedError {
         switch self { case .message(let message): message }
     }
 }
-

@@ -171,6 +171,12 @@ public enum AgentHooks {
     public static func install(cliPath: String, agent: HookAgent = .claude, settings: URL? = nil) throws {
         try edit(settings ?? agent.defaultSettingsURL) { root in
             var root = root
+            if let raw = root["hooks"] {
+                guard let dictionary = raw as? [String: Any],
+                      agent.events.allSatisfy({ dictionary[$0] == nil || dictionary[$0] is [[String: Any]] }) else {
+                    throw CoffeeError.message("Unexpected hook settings. No changes made.")
+                }
+            }
             var hooks = removingOurs(from: root["hooks"] as? [String: Any] ?? [:])
             for event in agent.events {
                 let group: [String: Any]
@@ -227,6 +233,7 @@ public enum AgentHooks {
             let result = try change(try parse(original, path: url.path))
             if case .keep = result { return }
             guard (try? Data(contentsOf: url)) == original else { continue }
+            if original != nil { try ConfigurationBackup.save(url) }
             switch result {
             case .keep: return
             case .delete: try FileManager.default.removeItem(at: url)

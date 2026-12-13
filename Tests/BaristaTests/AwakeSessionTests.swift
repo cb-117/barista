@@ -326,6 +326,11 @@ struct SessionChecks {
         metricsChecks()
         try newAgentHookChecks()
         try promptChecks()
+        advisorChecks()
+        reminderChecks()
+        try workspaceChecks()
+        try companionChecks()
+        try mcpConfigChecks()
         if CommandLine.arguments.contains("--power") {
             try checkNativePowerAssertions()
         }

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the shipped CLI and stdio MCP against an isolated, fake-power service."""
 import argparse
+import mcp_contract
 import json
 import os
 from pathlib import Path
@@ -77,8 +78,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         print('PASS lifecycle: process exit and stale heartbeats end sessions', flush=True)
 
         # Usage reads agent logs: point it at empty folders so tests never touch real state.
-        isolated = {**os.environ, 'BARISTA_DATA_DIR': str(Path(temporary) / 'data'),
-                    'CLAUDE_CONFIG_DIR': str(Path(temporary) / 'no-claude'), 'CODEX_HOME': str(Path(temporary) / 'no-codex')}
+        isolated = mcp_contract.environment(temporary)
         mcp = subprocess.Popen([str(cli), 'mcp', '--socket', path, '--no-launch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=isolated)
         def rpc(identifier, method, params=None):
             message = {'jsonrpc': '2.0', 'id': identifier, 'method': method}
@@ -94,8 +94,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert initialized['protocolVersion'] == '2025-11-25' and 'tools' in initialized['capabilities']
         mcp.stdin.write(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}) + '\n')
         mcp.stdin.flush()
-        tools = rpc(2, 'tools/list')['result']['tools']
-        assert len(tools) == 7 and all(t['inputSchema']['additionalProperties'] is False for t in tools)
+        mcp_contract.contract(rpc, cli, path, isolated)
         usage = rpc('usage', 'tools/call', {'name': 'barista_usage', 'arguments': {'period': 'today'}})['result']
         assert not usage['isError'] and [p['id'] for p in usage['structuredContent']['periods']] == ['today'], usage
         assert rpc('usage-bad', 'tools/call', {'name': 'barista_usage', 'arguments': {'period': 'year'}})['result']['isError']
@@ -128,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
 
         def hook(event, session_id='claude-test-1', raw=None):
             payload = raw if raw is not None else json.dumps({'session_id': session_id, 'hook_event_name': event, 'cwd': '/tmp/my-project'})
-            result = subprocess.run([str(cli), 'hook', '--socket', path, '--no-launch'], input=payload, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([str(cli), 'hook', '--socket', path, '--no-launch'], input=payload, env=isolated, capture_output=True, text=True, timeout=10)
             assert result.returncode == 0 and result.stdout == '', (event, result)
         def claude_sessions():
             return [s for s in invoke('status')['state']['sessions'] if s['title'] == 'Claude Code · my-project']
@@ -208,7 +207,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert claude_sessions() == []
         # Cold start: hooks create the private control directory before Barista ever ran.
         cold = Path(temporary) / 'cold' / 'control.sock'
-        result = subprocess.run([str(cli), 'hook', '--socket', str(cold), '--no-launch'], input=json.dumps({'session_id': 'cold-1', 'hook_event_name': 'UserPromptSubmit'}), capture_output=True, text=True, timeout=10)
+        result = subprocess.run([str(cli), 'hook', '--socket', str(cold), '--no-launch'], input=json.dumps({'session_id': 'cold-1', 'hook_event_name': 'UserPromptSubmit'}), env=isolated, capture_output=True, text=True, timeout=10)
         assert result.returncode == 0 and result.stdout == ''
         assert (cold.parent / 'hooks').is_dir() and cold.parent.stat().st_mode & 0o777 == 0o700, 'hook must get past its lock on a fresh account'
         print('PASS Claude Code hooks: prompt acquires, tools renew, stop releases, background commands kept awake, user stop respected, no revival, cold start, silent stdout', flush=True)
@@ -267,7 +266,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert hooks_cmd('status').startswith('Not connected'), 'Codex and Claude settings are independent'
         def codex_hook(event, session_id='thr_codex_1'):
             payload = json.dumps({'session_id': session_id, 'hook_event_name': event, 'cwd': '/tmp/my-project', 'turn_id': 't1', 'model': 'gpt'})
-            result = subprocess.run([str(cli), 'hook', '--agent', 'codex', '--socket', path, '--no-launch'], input=payload, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([str(cli), 'hook', '--agent', 'codex', '--socket', path, '--no-launch'], input=payload, env=isolated, capture_output=True, text=True, timeout=10)
             assert result.returncode == 0, (event, result)
             return result.stdout
         def codex_sessions():
@@ -288,10 +287,12 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert not codex_settings.exists(), 'a hooks.json that only held Barista hooks is removed on disconnect'
         print('PASS Codex hooks: installer, separate sessions, JSON Stop reply, silent prompt hook, clean disconnect', flush=True)
 
+        mcp_contract.hooks(cli, path, invoke, isolated)
+
         # barista setup connects every agent found for this user, then confirms Barista is running.
         home = Path(temporary) / 'home'
         (home / '.claude').mkdir(parents=True); (home / '.codex').mkdir()
-        env = {**os.environ, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home)}
+        env = {**isolated, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home)}
         result = subprocess.run([str(cli), 'setup', '--socket', path, '--no-launch'], capture_output=True, text=True, timeout=10, env=env)
         assert result.returncode == 0, result
         assert 'Connected Claude Code' in result.stdout and 'Connected Codex' in result.stdout and '/hooks' in result.stdout, result.stdout
@@ -300,7 +301,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         only_claude = Path(temporary) / 'home2'
         (only_claude / '.claude').mkdir(parents=True)
         result = subprocess.run([str(cli), 'setup', '--socket', path, '--no-launch'], capture_output=True, text=True, timeout=10,
-                                env={**os.environ, 'HOME': str(only_claude), 'CFFIXED_USER_HOME': str(only_claude)})
+                                env={**isolated, 'HOME': str(only_claude), 'CFFIXED_USER_HOME': str(only_claude)})
         assert result.returncode == 0 and 'Codex' not in result.stdout and not (only_claude / '.codex').exists(), result
         print('PASS setup: connects the agents it finds, leaves others alone', flush=True)
 

@@ -3,6 +3,11 @@ import BaristaCore
 import SwiftUI
 
 struct CoffeeTheme {
+    static let canvas = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.112, green: 0.112, blue: 0.118, alpha: 1)
+            : .windowBackgroundColor
+    })
     static let accent = Color(red: 0.78, green: 0.35, blue: 0.17)
 }
 
@@ -47,60 +52,72 @@ struct CoffeePopover: View {
     }
     private var tasks: [CoffeeLease] { session.sessions.filter { $0.source != .manual } }
 
+    @AppStorage("compactPanel") private var compact = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    @State private var availableHeight: CGFloat = 600
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             header
-            if let notice = runtime.notice {
-                NoticeBanner(text: notice, actionTitle: runtime.noticePane.map { _ in "Open System Settings" },
-                             action: { if let pane = runtime.noticePane { runtime.openSystemSettings(pane) } }) { runtime.notice = nil }
-            }
-            if let update = runtime.visibleUpdate { UpdateBanner(update: update, runtime: runtime) }
-            if !runtime.agentsToSuggest.isEmpty { AgentSuggestionBanner(runtime: runtime) }
-            if session.batteryBlocked {
-                Label("Battery protection is on. Connect power to start a session.", systemImage: "battery.25")
-                    .font(.system(size: 11)).foregroundStyle(accent)
-                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
-            }
-            // With no timer of your own, what's keeping the Mac awake matters most: show it first.
-            if session.manualSession == nil && !tasks.isEmpty { taskList }
-            brewRing
-            if session.manualSession == nil { durationPicker }
-            HStack {
-                Text("Keep display on").font(.system(size: 12))
-                Spacer()
-                Toggle("Keep display on", isOn: $keepDisplayAwake).labelsHidden()
-                    .toggleStyle(.switch).controlSize(.small)
-            }
-            .onChange(of: keepDisplayAwake) { session.keepDisplayAwake = $0 }
-            if let error = inputError ?? session.error {
-                Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Error: \(error)")
-            }
-            if session.manualSession != nil && !tasks.isEmpty { taskList }
-            if let schedule = runtime.scheduleSummary {
-                HStack(spacing: 6) {
-                    Label(schedule.text, systemImage: "calendar").font(.system(size: 11)).foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if schedule.paused {
-                        Button("Resume") { runtime.resumeSchedule() }
-                            .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(accent)
-                            .help("Keep your Mac awake for the rest of these scheduled hours")
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let notice = runtime.notice {
+                        NoticeBanner(text: runtime.privacyMode ? "Open Barista to review your settings." : notice,
+                                     actionTitle: runtime.noticePane.map { _ in "Open System Settings" },
+                                     action: { if let pane = runtime.noticePane { runtime.openSystemSettings(pane) } }) { runtime.notice = nil }
                     }
-                }
+                    if session.batteryBlocked {
+                        Label("Battery protection is on. Connect power to start.", systemImage: "battery.25")
+                            .font(.caption).foregroundStyle(accent)
+                    }
+                    if session.manualSession == nil {
+                        if !compact { durationPicker }
+                        if !compact {
+                            Toggle("Keep display on", isOn: $keepDisplayAwake)
+                                .toggleStyle(.switch).controlSize(.small)
+                        }
+                    }
+                    timerControls
+                    if let error = inputError ?? session.error {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                    }
+                    if !compact {
+                        if session.manualSession != nil {
+                            Toggle("Keep display on", isOn: $keepDisplayAwake)
+                                .toggleStyle(.switch).controlSize(.small)
+                        }
+                        if !tasks.isEmpty { taskList }
+                        if let schedule = runtime.scheduleSummary {
+                            HStack {
+                                Label(schedule.text, systemImage: "calendar").font(.caption).foregroundStyle(.secondary)
+                                if schedule.paused { Button("Resume") { runtime.resumeSchedule() } }
+                            }
+                        }
+                        if session.isActive { glance }
+                        if let update = runtime.visibleUpdate { UpdateBanner(update: update, runtime: runtime) }
+                        if !runtime.agentsToSuggest.isEmpty { AgentSuggestionBanner(runtime: runtime) }
+                    }
+                }.padding(.horizontal, 2).frame(maxWidth: .infinity, alignment: .leading)
             }
-            glance
-            if !session.history.isEmpty { recentList }
-            if let days = runtime.usage?.dailyActiveSeconds(days: 7), days.contains(where: { $0.seconds > 0 }) {
-                WeekSparkline(days: days, accent: accent) { runtime.onShowUsage?(.history) }
-            }
+            Divider()
             footer
         }
-        .padding(18)
-        .frame(width: 320)
+        .padding(16)
+        .frame(width: 360, height: min(availableHeight, compact ? 240 : tasks.isEmpty ? 450 : 574))
+        .background(scheme == .dark ? Color.black.opacity(0.14) : .clear)
+        .workspaceChange(compact)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: tasks.count)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: session.manualSession != nil)
+        .onChange(of: keepDisplayAwake) { session.keepDisplayAwake = $0 }
         .tint(accent)
         // A typing mistake from the last time the panel was open shouldn't hide a newer start failure.
-        .onReceive(runtime.panelWillShow) { inputError = nil }
+        .onReceive(runtime.panelWillShow) {
+            inputError = nil
+            let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+            availableHeight = max(180, (screen?.visibleFrame.height ?? 640) - 36)
+        }
         .onAppear { runtime.watchMetrics(true) }
         .onDisappear { runtime.watchMetrics(false) }
         .onAppear {
@@ -115,10 +132,15 @@ struct CoffeePopover: View {
     private var header: some View {
         HStack(spacing: 7) {
             Image(systemName: session.isActive ? "cup.and.saucer.fill" : "cup.and.saucer").foregroundStyle(accent)
-            Text("barista").font(.system(size: 16, weight: .bold, design: .rounded))
+            Text("Barista").font(.system(size: 15, weight: .semibold, design: .rounded))
             Spacer()
             Circle().fill(session.isActive ? Color.green : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
-            Text(session.isActive ? "Awake" : "Resting").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            Text(session.isActive ? "Awake" : "Resting").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+            Button { compact.toggle() } label: {
+                Image(systemName: compact ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
+            }
+            .buttonStyle(.plain).help(compact ? "Expand panel" : "Compact panel")
+            .accessibilityLabel(compact ? "Expand panel" : "Compact panel")
             Button { runtime.onShowDashboard?() } label: {
                 Image(systemName: "arrow.up.forward.app").font(.system(size: 12, weight: .semibold))
                     .frame(width: 24, height: 22)
@@ -131,7 +153,7 @@ struct CoffeePopover: View {
             .focusable(false)
             .padding(.leading, 6)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     private var durationPicker: some View {
@@ -214,61 +236,52 @@ struct CoffeePopover: View {
     private func chipBackground(_ selected: Bool) -> Color { selected ? accent.opacity(0.11) : Color.primary.opacity(0.04) }
     private func chipBorder(_ selected: Bool) -> Color { selected ? accent.opacity(0.5) : Color.primary.opacity(0.06) }
 
-    /// The panel's hero: one big ring. Resting, it says BREW and starts the chosen duration; awake, it
-    /// fills with your timer's progress, counts down, and stops on click.
-    private var brewRing: some View {
-        let manual = session.manualSession
-        let running = manual != nil
-        let progress = running ? (manual?.expiresAt == nil ? 1 : session.progress) : 0
-        return VStack(spacing: 10) {
-            Button {
-                if running { session.stopManual() } else { startSession() }
-            } label: {
+    @ViewBuilder private var timerControls: some View {
+        if let manual = session.manualSession {
+            HStack(spacing: 14) {
                 ZStack {
-                    Circle().fill(RadialGradient(colors: [accent.opacity(running ? 0.22 : 0.10), .clear],
-                                                 center: .center, startRadius: 10, endRadius: 110))
-                    Circle().stroke(Color.primary.opacity(0.08), lineWidth: 8)
-                    Circle().trim(from: 0, to: manual?.expiresAt == nil ? 1 : max(0.001, 1 - progress))
-                        .stroke(AngularGradient(colors: [accent.opacity(0.6), accent, Color(red: 0.95, green: 0.62, blue: 0.38)], center: .center),
-                                style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .opacity(running ? 1 : 0)
-                        .animation(.easeInOut(duration: 0.6), value: progress)
-                    if !running {
-                        Circle().stroke(accent.opacity(0.85), lineWidth: 2.5)
-                    }
-                    VStack(spacing: 4) {
-                        if let manual {
-                            Text(manual.expiresAt.map { AwakeSession.formatTime($0.timeIntervalSince(session.currentDate)) } ?? "∞")
-                                .font(.system(size: manual.expiresAt == nil ? 54 : 40, weight: .semibold, design: .rounded)).monospacedDigit()
-                                .contentTransition(.numericText())
-                            Text(manual.expiresAt.map { "until \($0.formatted(date: .omitted, time: .shortened))" } ?? "until you stop it")
-                                .font(.system(size: 11)).foregroundStyle(.secondary)
-                            Text("CLICK TO STOP").font(.system(size: 9, weight: .bold)).tracking(1.2).foregroundStyle(accent).padding(.top, 4)
-                        } else {
-                            Text("BREW").font(.system(size: 42, weight: .bold, design: .rounded)).tracking(2)
-                            Text(durationCaption).font(.system(size: 10, weight: .bold)).tracking(1.2).foregroundStyle(accent)
-                        }
-                    }
+                    Circle().stroke(accent.opacity(0.15), lineWidth: 5)
+                    Circle().trim(from: 0, to: manual.expiresAt == nil ? 1 : max(0, 1 - session.progress))
+                        .stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round)).rotationEffect(.degrees(-90))
+                    Image(systemName: "cup.and.saucer.fill").foregroundStyle(accent).font(.title2)
+                }.frame(width: 54, height: 54).accessibilityHidden(true)
+                VStack(alignment: .leading) {
+                    Text(manual.expiresAt.map { AwakeSession.formatTime($0.timeIntervalSince(session.currentDate)) } ?? "Until stopped")
+                        .font(.system(size: 23, weight: .semibold, design: .rounded)).monospacedDigit()
+                    Text("Your timer").font(.caption).foregroundStyle(.secondary)
                 }
-                .frame(width: 190, height: 190)
-                .contentShape(Circle())
-            }
-            .buttonStyle(BrewButtonStyle())
-            .keyboardShortcut(.defaultAction)
-            .disabled(session.batteryBlocked && !running)
-            .accessibilityLabel(running ? "Stop your timer" : startTitle)
-            .help(running ? "Stop your timer. Tasks below keep your Mac awake on their own." : startTitle)
-            if let manual, manual.expiresAt != nil {
-                HStack(spacing: 8) {
+                Spacer()
+                Button("Stop timer") { session.stopManual() }.help("Other tasks stay awake")
+            }.padding(.vertical, 4)
+            if manual.expiresAt != nil {
+                HStack {
                     pill("+15 min") { session.addTime(900) }
                     pill("+1 hour") { session.addTime(3600) }
                 }
             }
+        } else {
+            if !session.isActive && !compact {
+                VStack(spacing: 8) {
+                    Image(systemName: "cup.and.saucer.fill").font(.system(size: 42)).foregroundStyle(accent)
+                    Text("Ready when you are").font(.headline)
+                }.frame(maxWidth: .infinity).padding(.vertical, 12)
+            }
+            Button {
+                if compact && [.untilTime, .custom].contains(duration) { compact = false }
+                else { startSession() }
+            } label: {
+                Label(compact && [.untilTime, .custom].contains(duration) ? "Choose duration" : startTitle, systemImage: "timer")
+                    .frame(maxWidth: .infinity).padding(.vertical, 5)
+            }
+            .controlSize(.large).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            .disabled(session.batteryBlocked)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
+        if compact && !tasks.isEmpty {
+            Text("\(tasks.count) active \(tasks.count == 1 ? "task" : "tasks")")
+                .font(.callout).foregroundStyle(.secondary)
+        }
     }
+
     /// At a glance: this Mac's CPU and memory, the two busiest plan limits, and today's spend.
     /// Each part opens the matching page in Barista.
     private var glance: some View {
@@ -286,7 +299,7 @@ struct CoffeePopover: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(today.estimatedCost.formatted(.currency(code: "USD").precision(.fractionLength(0))))
                             .font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit()
-                        Text("today").font(.system(size: 9)).foregroundStyle(.secondary)
+                        Text("API est.").font(.system(size: 9)).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -294,9 +307,11 @@ struct CoffeePopover: View {
             .contentShape(Rectangle())
             .onTapGesture { runtime.onShowDashboard?() }
             .help("Open the Dashboard")
-            ForEach(Array(windows), id: \.1.id) { plan, window in
+            ForEach(Array(windows.enumerated()), id: \.offset) { _, pair in
+                let (plan, window) = pair
                 Button { runtime.onShowUsage?(.overview) } label: {
                     HStack(spacing: 8) {
+                        VendorLogo(vendor: VendorLogo.vendor(plan.agent), fallback: "gauge", size: 13).accessibilityHidden(true)
                         Text("\(plan.agent == .claude ? "Claude" : "ChatGPT") \(window.label)").font(.system(size: 11)).foregroundStyle(.secondary)
                             .frame(width: 104, alignment: .leading).lineLimit(1)
                         GeometryReader { geometry in
@@ -324,7 +339,7 @@ struct CoffeePopover: View {
                 Circle().trim(from: 0, to: (value ?? 0) / 100)
                     .stroke((value ?? 0) >= 90 ? Color.red : (value ?? 0) >= 75 ? Color.orange : accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                    .animation(.easeInOut(duration: 0.4), value: value)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: value)
             }
             .frame(width: 20, height: 20)
             VStack(alignment: .leading, spacing: 0) {
@@ -335,33 +350,6 @@ struct CoffeePopover: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The last few sessions that ended: the same events notifications announce.
-    private var recentList: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Recent").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-            ForEach(session.history.prefix(3)) { completion in
-                HStack(spacing: 8) {
-                    Image(systemName: completion.reason == .batteryLow ? "battery.25" : completion.reason == .stopped ? "stop.circle" : "checkmark.circle")
-                        .foregroundStyle(accent).frame(width: 14)
-                    Text(completion.title).lineLimit(1)
-                    Text("· \(completion.reason.label)").foregroundStyle(.secondary).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(completion.endedAt, style: .relative).foregroundStyle(.secondary).monospacedDigit()
-                }
-                .font(.system(size: 11))
-            }
-        }
-    }
-    private var durationCaption: String {
-        switch duration {
-        case .quarter: "15 MINUTES"
-        case .hour: "1 HOUR"
-        case .fourHours: "4 HOURS"
-        case .indefinite: "UNTIL STOPPED"
-        case .custom: "\(customMinutes) MINUTES"
-        case .untilTime: "UNTIL \(until.formatted(date: .omitted, time: .shortened).uppercased())"
-        }
-    }
     private func pill(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(accent)
@@ -385,11 +373,15 @@ struct CoffeePopover: View {
 
     private var taskList: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(session.manualSession == nil ? "Keeping your Mac awake" : "Also keeping your Mac awake").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            HStack {
+                Text(session.manualSession == nil ? "Keeping your Mac awake" : "Also keeping your Mac awake")
+                Spacer()
+                Text("\(tasks.count)").monospacedDigit()
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
             ScrollView {
                 VStack(spacing: 6) { ForEach(tasks) { TaskRow(lease: $0, session: session) } }
             }
-            .frame(maxHeight: min(CGFloat(tasks.count) * 64, 220))
+            .frame(height: min(CGFloat(tasks.count) * 70, 203))
         }
     }
 
@@ -438,14 +430,5 @@ struct CoffeePopover: View {
         }
         inputError = nil
         runtime.startManual(seconds: seconds)
-    }
-}
-
-/// Presses in a little, like a real button.
-struct BrewButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }

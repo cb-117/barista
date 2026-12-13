@@ -18,14 +18,30 @@ struct VendorLogo: View {
         }
     }
 
+    private static let cache = NSCache<NSString, NSImage>()
+
     /// claude.png, or <vendor>-light.png / <vendor>-dark.png, from Resources/Logos.
     static func image(_ vendor: String, dark: Bool) -> NSImage? {
-        guard let folder = Bundle.main.resourceURL?.appendingPathComponent("Logos") else { return nil }
+        guard !vendor.isEmpty, let folder = Bundle.main.resourceURL?.appendingPathComponent("Logos") else { return nil }
+        let key = "\(vendor)-\(dark)" as NSString
+        if let logo = cache.object(forKey: key) { return logo }
         for name in ["\(vendor)-\(dark ? "dark" : "light")", vendor] {
-            if let image = NSImage(contentsOf: folder.appendingPathComponent("\(name).png")) { return image }
+            if let image = NSImage(contentsOf: folder.appendingPathComponent("\(name).png")) { cache.setObject(image, forKey: key); return image }
         }
         return nil
     }
+    /// Match only a known agent label at the start of a session title.
+    static func forSession(_ title: String) -> String? {
+        let label = title.components(separatedBy: " · ").first?.lowercased() ?? ""
+        switch label {
+        case "claude code", "claude", "cowork": return "claude"
+        case "codex", "chatgpt", "chatgpt codex": return "openai"
+        case "github copilot", "github copilot cli", "copilot": return "github"
+        case "grok build", "grok": return "grok"
+        default: return nil
+        }
+    }
+
     static var available: Bool { image("claude", dark: false) != nil }
 
     /// The logo key for a hook agent: Codex is OpenAI's, Copilot is GitHub's.

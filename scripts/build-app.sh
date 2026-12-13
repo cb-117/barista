@@ -8,8 +8,10 @@ if [[ "${1:-}" == "--universal" ]]; then
     architectures=(arm64 x86_64)
     shift
 fi
-mkdir -p build
-staging="$PWD/build/.Barista-stage-$$.app"
+output="$PWD/build"
+if [[ "${BARISTA_VERIFY_BUILD:-}" == 1 ]]; then output="$output/verification"; fi
+mkdir -p "$output"
+staging="$output/.Barista-stage-$$.app"
 trap 'rm -rf "$staging"' EXIT
 launcher="$staging/Contents/Library/LoginItems/BaristaLauncher.app"
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Helpers" "$staging/Contents/Resources" "$launcher/Contents/MacOS"
@@ -41,15 +43,18 @@ done
 cp docs/AGENTS.md "$staging/Contents/Resources/AgentGuide.md"
 # Vendor logos for a local build only (git-ignored; their owners' permission is needed to ship them).
 # Without them the app shows generic symbols.
-if [[ -d LocalAssets/Logos ]]; then
+if [[ "${BARISTA_LOCAL_LOGOS:-0}" == 1 && -d LocalAssets/Logos ]] && \
+   [[ "${BARISTA_SIGN_IDENTITY:--}" == "-" || "${BARISTA_SIGN_IDENTITY:--}" == "Apple Development:"* ]]; then
     mkdir -p "$staging/Contents/Resources/Logos"
-    cp LocalAssets/Logos/*.png "$staging/Contents/Resources/Logos/" 2>/dev/null || true
+    for logo in LocalAssets/Logos/{claude,github-*,openai-*,grok-*}.png(N); do
+        cp "$logo" "$staging/Contents/Resources/Logos/"
+    done
 fi
 # Ad-hoc by default. Set BARISTA_SIGN_IDENTITY (e.g. "Developer ID Application: …") to sign for
 # distribution; that adds a secure timestamp, which notarization requires.
 identity="${BARISTA_SIGN_IDENTITY:--}"
 sign_flags=(--force --sign "$identity" --options runtime)
-[[ "$identity" == "-" ]] || sign_flags+=(--timestamp)
+[[ "$identity" == "-" || "$identity" == "Apple Development:"* ]] || sign_flags+=(--timestamp)
 codesign "${sign_flags[@]}" "$staging/Contents/Helpers/barista"
 codesign "${sign_flags[@]}" "$launcher"
 
@@ -76,17 +81,17 @@ else
 fi
 
 # Swap complete bundles; never overwrite a running executable in place.
-if [[ -e "$PWD/build/Barista.app" ]]; then
-    previous="$PWD/build/.Barista-previous-$$.app"
-    mv "$PWD/build/Barista.app" "$previous"
-    if ! mv "$staging" "$PWD/build/Barista.app"; then
-        mv "$previous" "$PWD/build/Barista.app"
+if [[ -e "$output/Barista.app" ]]; then
+    previous="$output/.Barista-previous-$$.app"
+    mv "$output/Barista.app" "$previous"
+    if ! mv "$staging" "$output/Barista.app"; then
+        mv "$previous" "$output/Barista.app"
         exit 1
     fi
     rm -rf "$previous"
 else
-    mv "$staging" "$PWD/build/Barista.app"
+    mv "$staging" "$output/Barista.app"
 fi
-ln -sfn Barista.app/Contents/Helpers/barista "$PWD/build/barista"
-print "Built: $PWD/build/Barista.app ($version)"
-print "Agent CLI: $PWD/build/barista"
+ln -sfn Barista.app/Contents/Helpers/barista "$output/barista"
+print "Built: $output/Barista.app ($version)"
+print "Agent CLI: $output/barista"
