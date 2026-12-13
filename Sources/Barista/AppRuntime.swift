@@ -185,7 +185,7 @@ final class AppRuntime: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         session = AwakeSession(defaults: defaults)
-        showCountdown = defaults.object(forKey: "showCountdown") as? Bool ?? true
+        showCountdown = defaults.object(forKey: "showCountdown") as? Bool ?? false
         clickToToggle = defaults.bool(forKey: "clickToToggle")
         shortcutEnabled = defaults.object(forKey: "shortcutEnabled") as? Bool ?? true
         shortcutChoice = defaults.string(forKey: "shortcutChoice") ?? "controlOptionCommand"

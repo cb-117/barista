@@ -24,22 +24,24 @@ enum UsageTab: Int, CaseIterable {
     }
 }
 
-/// The Usage & Limits window: Overview (plan limits and each agent's usage, native), then Projects and
-/// History (the shared report page, docs/USAGE.md "Visual report", fed live data). The toolbar holds the
-/// tabs, the period, Export, and Share. This is a menu-bar app with no SwiftUI App scene.
+/// Barista's one window: Dashboard, the usage pages (Limits & Agents native; Projects and History are the
+/// shared report page, docs/USAGE.md "Visual report", fed live data), and every Settings page, in one
+/// sidebar. The toolbar's period, Export, and Share apply to the usage pages. While it's open Barista shows
+/// in the Dock; the menu-bar panel stays separate. This is a menu-bar app with no SwiftUI App scene.
 @MainActor
-final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSharingServicePickerToolbarItemDelegate {
+final class MainWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSharingServicePickerToolbarItemDelegate {
     private let runtime: AppRuntime
     private var window: NSWindow?
     private var overview: NSHostingView<UsageView>?
     private var report: ReportWebView?
-    private let tabs = NSSegmentedControl(labels: UsageTab.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    private var host: NSHostingView<MainDetailView>?
+    let navigation = MainNavigation()
     private let periods = NSPopUpButton(frame: .zero, pullsDown: false)
-    private var tab: UsageTab = UsageTab(rawValue: UserDefaults.standard.integer(forKey: "usageTab")) ?? .overview
+    private var tab: UsageTab = .overview
     private var refresh: Timer?
     private var observation: AnyCancellable?
-
-    private static let tabsItem = NSToolbarItem.Identifier("tabs")
+    private var pageObservation: AnyCancellable?
+    private var usageItems: [NSToolbarItem] = []
     private static let periodItem = NSToolbarItem.Identifier("period")
     private static let exportItem = NSToolbarItem.Identifier("export")
     private static let shareItem = NSToolbarItem.Identifier("share")
@@ -58,20 +60,27 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
     }
 
     func show(tab requested: UsageTab? = nil) {
+        show(page: requested.map(MainPage.init) ?? (navigation.page.usageTab == nil ? .limits : navigation.page))
+    }
+    func show(page: MainPage) {
         if window == nil { build() }
-        if let requested { select(requested) }
+        navigation.page = page
         runtime.refreshUsage(force: true)
+        // In the Dock and app switcher while the window is open, like a regular app.
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         startRefreshing()
     }
 
     private func build() {
-        let overview = NSHostingView(rootView: UsageView(runtime: runtime, showTab: { [weak self] in self?.select($0) }))
+        let overview = NSHostingView(rootView: UsageView(runtime: runtime, showTab: { [weak self] in self?.navigation.page = MainPage($0) }))
         let report = ReportWebView(runtime: runtime)
         report.onPeriod = { [weak self] in self?.period = $0 }
+        let host = NSHostingView(rootView: MainDetailView(runtime: runtime, session: runtime.session, navigation: navigation))
+        self.host = host
         let container = NSView()
-        for view in [overview, report as NSView] {
+        for view in [overview, report as NSView, host as NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(view)
             NSLayoutConstraint.activate([
@@ -84,24 +93,28 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
         self.overview = overview
         self.report = report
 
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 740),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Usage & Limits"
-        window.contentView = container
-        window.contentMinSize = NSSize(width: 560, height: 480)
+        let split = NSSplitViewController()
+        let sidebar = NSSplitViewItem(sidebarWithViewController: NSHostingController(rootView: MainSidebar(runtime: runtime, navigation: navigation)))
+        sidebar.minimumThickness = 200
+        sidebar.maximumThickness = 260
+        sidebar.canCollapse = false
+        let detail = NSViewController()
+        detail.view = container
+        split.addSplitViewItem(sidebar)
+        split.addSplitViewItem(NSSplitViewItem(viewController: detail))
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.title = "Barista"
+        window.contentViewController = split
+        window.setContentSize(NSSize(width: 1040, height: 760))
+        window.contentMinSize = NSSize(width: 820, height: 540)
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.toolbarStyle = .unified
         window.titleVisibility = .hidden
         window.center()
-        window.setFrameAutosaveName("UsageWindow")
-
-        tabs.target = self
-        tabs.action = #selector(tabChanged)
-        tabs.segmentStyle = .automatic
-        for (index, item) in UsageTab.allCases.enumerated() {
-            tabs.setToolTip("\(item.title) (⌘\(index + 1))", forSegment: index)
-        }
+        window.setFrameAutosaveName("BaristaMainWindow")
         periods.removeAllItems()
         periods.addItems(withTitles: UsagePeriod.allCases.map(\.label))
         periods.target = self
@@ -109,39 +122,41 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
         periods.toolTip = "The period every tab shows"
         period = period
 
-        let toolbar = NSToolbar(identifier: "UsageToolbar")
+        let toolbar = NSToolbar(identifier: "MainToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
-        toolbar.centeredItemIdentifier = Self.tabsItem
         window.toolbar = toolbar
         self.window = window
 
-        // ⌘1–⌘3 switch tabs while the window is key.
+        // ⌘1–⌘9 pick sidebar pages while the window is key.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let window = self.window, window.isKeyWindow,
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-                  let digit = event.charactersIgnoringModifiers.flatMap(Int.init), let tab = UsageTab(rawValue: digit - 1) else { return event }
-            self.select(tab)
+                  let digit = event.charactersIgnoringModifiers.flatMap(Int.init), (1...MainPage.allCases.count).contains(digit) else { return event }
+            self.navigation.page = MainPage.allCases[digit - 1]
             return nil
         }
         observation = runtime.$usage.receive(on: RunLoop.main).sink { [weak self] usage in
             if let usage { self?.report?.send(report: usage) }
         }
-        select(tab)
+        pageObservation = navigation.$page.receive(on: RunLoop.main).sink { [weak self] in self?.select($0) }
     }
 
-    func select(_ tab: UsageTab) {
-        self.tab = tab
-        UserDefaults.standard.set(tab.rawValue, forKey: "usageTab")
-        tabs.selectedSegment = tab.rawValue
-        overview?.isHidden = tab != .overview
-        report?.isHidden = tab == .overview
-        if let view = tab.pageView { report?.show(view: view) }
-        window?.makeFirstResponder(tab == .overview ? overview : report)
+    /// Shows one page: the native usage view, the report page, or SwiftUI for Dashboard and Settings.
+    private func select(_ page: MainPage) {
+        UserDefaults.standard.set(page.rawValue, forKey: "mainPage")
+        let usageTab = page.usageTab
+        if let usageTab { tab = usageTab }
+        overview?.isHidden = usageTab != .overview
+        report?.isHidden = usageTab == nil || usageTab == .overview
+        host?.isHidden = usageTab != nil
+        if let view = usageTab?.pageView { report?.show(view: view) }
+        for item in usageItems { item.isEnabled = usageTab != nil }
+        if #available(macOS 15.0, *) { for item in usageItems { item.isHidden = usageTab == nil } }
+        window?.subtitle = page.title
+        window?.makeFirstResponder(usageTab == .overview ? overview : usageTab == nil ? host : report)
     }
-
-    @objc private func tabChanged() { select(UsageTab(rawValue: tabs.selectedSegment) ?? .overview) }
     @objc private func periodChanged() {
         let chosen = UsagePeriod.allCases[max(0, periods.indexOfSelectedItem)]
         UserDefaults.standard.set(chosen.rawValue, forKey: "usagePeriod")
@@ -161,27 +176,25 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
     func windowWillClose(_ notification: Notification) {
         refresh?.invalidate()
         refresh = nil
+        // Back to a menu-bar app: out of the Dock once the window closes.
+        NSApp.setActivationPolicy(.accessory)
     }
 
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.tabsItem, .flexibleSpace, Self.periodItem, Self.exportItem, Self.shareItem]
+        [.flexibleSpace, Self.periodItem, Self.exportItem, Self.shareItem]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         toolbarDefaultItemIdentifiers(toolbar)
     }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch identifier {
-        case Self.tabsItem:
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.view = tabs
-            item.label = "View"
-            return item
         case Self.periodItem:
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.view = periods
             item.label = "Period"
+            usageItems.append(item)
             return item
         case Self.exportItem:
             let item = NSMenuToolbarItem(itemIdentifier: identifier)
@@ -196,12 +209,14 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
             menu.addItem(.separator())
             menu.addItem(ClosureMenuItem(title: "Open in Browser", keyEquivalent: "") { [weak self] in self?.openInBrowser() })
             item.menu = menu
+            usageItems.append(item)
             return item
         case Self.shareItem:
             let item = NSSharingServicePickerToolbarItem(itemIdentifier: identifier)
             item.label = "Share"
             item.toolTip = "Share the report as a web page"
             item.delegate = self
+            usageItems.append(item)
             return item
         default:
             return nil
@@ -241,13 +256,13 @@ final class UsageWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate
     func export(_ format: ExportFormat) {
         switch format {
         case .csv:
-            if tab == .overview { select(.projects) }
+            if tab == .overview { navigation.page = .projects }
             report?.requestCSV()
         case .html:
             guard let page = webPage() else { return }
             save(name: "\(fileStem).html", type: .html) { try Data(page.utf8).write(to: $0, options: .atomic) }
         case .png, .pdf:
-            if tab == .overview { select(.projects) }
+            if tab == .overview { navigation.page = .projects }
             report?.capturePDF { [weak self] data in
                 guard let self, let data else { return }
                 if format == .pdf {
@@ -419,7 +434,7 @@ final class ReportWebView: WKWebView, WKNavigationDelegate {
             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
         case "export":
             guard message["format"] as? String == "csv", let text = message["text"] as? String, text.utf8.count <= 20_000_000,
-                  let controller = window?.delegate as? UsageWindowController else { return }
+                  let controller = window?.delegate as? MainWindowController else { return }
             let name = (message["filename"] as? String).flatMap { $0.hasSuffix(".csv") && !$0.contains("/") ? $0 : nil } ?? "Barista usage.csv"
             controller.saveCSV(name: name, text: text)
         default:

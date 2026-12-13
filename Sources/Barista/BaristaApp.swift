@@ -19,9 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let runtime = AppRuntime()
     private var item: NSStatusItem?
     private let popover = NSPopover()
-    private lazy var settings = SettingsWindowController(runtime: runtime)
-    private lazy var usageWindow = UsageWindowController(runtime: runtime)
-    private lazy var dashboard = DashboardWindowController(runtime: runtime)
+    /// Dashboard, usage, and settings: one window.
+    private lazy var mainWindow = MainWindowController(runtime: runtime)
     private var observation: AnyCancellable?
     private var wakeObserver: NSObjectProtocol?
 
@@ -37,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(withTitle: "File", action: nil, keyEquivalent: "").submenu = fileMenu
         NSApp.mainMenu = mainMenu
 
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.item = item
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked)
@@ -51,15 +50,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         runtime.onShowPanel = { [weak self] in self?.showPanel() }
         runtime.onShowUsage = { [weak self] tab in
             self?.popover.performClose(nil)
-            self?.usageWindow.show(tab: tab)
+            self?.mainWindow.show(tab: tab)
         }
         runtime.onShowDashboard = { [weak self] in
             self?.popover.performClose(nil)
-            self?.dashboard.show()
+            self?.mainWindow.show(page: .dashboard)
         }
         runtime.onShowSettings = { [weak self] in
             self?.popover.performClose(nil)
-            self?.settings.show()
+            self?.mainWindow.show(page: .general)
         }
         observation = runtime.session.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in
@@ -78,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // `--usage overview|projects|history` opens Usage & Limits on that tab (handy for screenshots and support).
         if let index = CommandLine.arguments.firstIndex(of: "--usage"), index + 1 < CommandLine.arguments.count,
            let tab = UsageTab.allCases.first(where: { $0.title.lowercased() == CommandLine.arguments[index + 1] }) {
-            DispatchQueue.main.async { [weak self] in self?.usageWindow.show(tab: tab) }
+            DispatchQueue.main.async { [weak self] in self?.mainWindow.show(tab: tab) }
         }
         if !CommandLine.arguments.contains("--background") && !launchedAsLoginItem {
             DispatchQueue.main.async { [weak self] in self?.showPanel() }
@@ -93,19 +92,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// barista://start?minutes=N (0 or absent = until stopped), barista://stop, barista://panel, barista://usage, barista://settings, barista://dashboard.
     /// Widgets and notifications use these; the app does the work, so every power assertion stays here.
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.scheme == "barista" {
-            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            switch url.host {
-            case "start":
-                let minutes = query.first { $0.name == "minutes" }?.value.flatMap(Int.init) ?? 0
-                guard (0...(7 * 24 * 60)).contains(minutes) else { continue }
-                runtime.session.start(duration: minutes == 0 ? nil : TimeInterval(minutes * 60))
-            case "stop": runtime.session.stopManual()
-            case "usage": runtime.onShowUsage?(.overview)
-            case "panel": showPanel()
-            case "settings": settings.show()
-            case "dashboard": dashboard.show()
-            default: break
+        for link in urls.compactMap(BaristaLink.init) {
+            switch link {
+            case .start(let seconds): runtime.session.start(duration: seconds)
+            case .stop: runtime.session.stopManual()
+            case .usage: runtime.onShowUsage?(.overview)
+            case .panel: showPanel()
+            case .settings: mainWindow.show(page: .general)
+            case .dashboard: mainWindow.show(page: .dashboard)
             }
         }
     }
@@ -144,7 +138,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if cupTimer == nil, cupLevel != (active ? 1 : 0) {
             setCupLevel(active ? 1 : 0)
         }
-        button.imagePosition = .imageLeading
+        // A fixed square keeps the cup (and every icon to its left) from shifting; only the optional
+        // countdown widens it.
+        item?.length = title.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
+        button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         button.title = title
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         button.toolTip = tip
@@ -255,10 +252,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
         menu.addItem(action("Open Panel", symbol: "cup.and.saucer") { [weak self] in self?.showPanel() })
-        menu.addItem(action("Dashboard…", key: "d", symbol: "square.grid.2x2") { [weak self] in self?.dashboard.show() })
-        menu.addItem(action("Usage & Limits…", key: "u", symbol: "chart.bar") { [weak self] in self?.usageWindow.show(tab: .overview) })
-        menu.addItem(action("Projects & History…", key: "h", symbol: "clock.arrow.circlepath") { [weak self] in self?.usageWindow.show(tab: .projects) })
-        menu.addItem(action("Settings…", key: ",", symbol: "gearshape") { [weak self] in self?.settings.show() })
+        menu.addItem(action("Open Barista…", key: "d", symbol: "square.grid.2x2") { [weak self] in self?.mainWindow.show(page: .dashboard) })
+        menu.addItem(action("Usage & Limits…", key: "u", symbol: "chart.bar") { [weak self] in self?.mainWindow.show(page: .limits) })
+        menu.addItem(action("Projects & History…", key: "h", symbol: "clock.arrow.circlepath") { [weak self] in self?.mainWindow.show(page: .projects) })
+        menu.addItem(action("Settings…", key: ",", symbol: "gearshape") { [weak self] in self?.mainWindow.show(page: .general) })
         menu.addItem(.separator())
         let support = NSMenuItem(title: "Support Barista", action: nil, keyEquivalent: "")
         support.image = NSImage(systemSymbolName: "heart", accessibilityDescription: nil)

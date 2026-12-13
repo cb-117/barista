@@ -2,101 +2,6 @@ import AppKit
 import BaristaCore
 import SwiftUI
 
-/// The pages in Settings' sidebar, in order.
-enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, agents, schedule, notifications, battery, updates, about
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .general: "General"
-        case .agents: "Agents"
-        case .schedule: "Schedule"
-        case .notifications: "Notifications"
-        case .battery: "Battery"
-        case .updates: "Updates"
-        case .about: "About"
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .general: "gearshape"
-        case .agents: "sparkles"
-        case .schedule: "calendar"
-        case .notifications: "bell.badge"
-        case .battery: "battery.75percent"
-        case .updates: "arrow.triangle.2.circlepath"
-        case .about: "cup.and.saucer"
-        }
-    }
-    /// The colored square behind the sidebar symbol, as in System Settings.
-    var color: Color {
-        switch self {
-        case .general: .gray
-        case .agents: .purple
-        case .schedule: .red
-        case .notifications: .orange
-        case .battery: .green
-        case .updates: .blue
-        case .about: CoffeeTheme.accent
-        }
-    }
-}
-
-struct CoffeeSettingsView: View {
-    @ObservedObject var runtime: AppRuntime
-    @ObservedObject var session: AwakeSession
-    @AppStorage("settingsPage") private var page: SettingsPage = .general
-
-    var body: some View {
-        NavigationSplitView {
-            List(SettingsPage.allCases, selection: Binding(get: { page }, set: { if let new = $0 { page = new } })) { item in
-                Label {
-                    Text(item.title)
-                } icon: {
-                    Image(systemName: item.symbol)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 22, height: 22)
-                        .background(item.color.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .badge(item == .agents ? runtime.agentsNeedingAttention : 0)
-                .tag(item)
-            }
-            .navigationSplitViewColumnWidth(190)
-        } detail: {
-            Form {
-                if let notice = runtime.notice {
-                    Section {
-                        NoticeBanner(text: notice, actionTitle: runtime.noticePane.map { _ in "Open System Settings" },
-                                     action: { if let pane = runtime.noticePane { runtime.openSystemSettings(pane) } }) { runtime.notice = nil }
-                    }
-                }
-                switch page {
-                case .general: GeneralPage(runtime: runtime)
-                case .agents: AgentsPage(runtime: runtime)
-                case .schedule: SchedulePage(runtime: runtime)
-                case .notifications: NotificationsPage(runtime: runtime)
-                case .battery: BatteryPage(runtime: runtime, session: session)
-                case .updates: UpdatesPage(runtime: runtime)
-                case .about: AboutPage(runtime: runtime, session: session)
-                }
-            }
-            .formStyle(.grouped)
-            .navigationTitle(page.title)
-        }
-        .frame(width: 720, height: 560)
-        .tint(CoffeeTheme.accent)
-        .onAppear {
-            runtime.refreshPermissions()
-            runtime.refreshAgentStatus()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            runtime.refreshPermissions()
-            runtime.refreshAgentStatus()
-        }
-    }
-}
-
 /// A toggle with a one-line explanation under it.
 struct DescribedToggle: View {
     let title: String
@@ -114,7 +19,7 @@ struct DescribedToggle: View {
 
 // MARK: General
 
-private struct GeneralPage: View {
+struct GeneralPage: View {
     @ObservedObject var runtime: AppRuntime
     var body: some View {
         Section {
@@ -159,7 +64,7 @@ private struct GeneralPage: View {
 
 // MARK: Agents
 
-private struct AgentsPage: View {
+struct AgentsPage: View {
     @ObservedObject var runtime: AppRuntime
     var body: some View {
         let connectable = HookAgent.allCases.filter { [.disconnected, .moved].contains(runtime.status(of: $0)) }
@@ -326,7 +231,7 @@ private struct StatusPill: View {
 
 // MARK: Schedule
 
-private struct SchedulePage: View {
+struct SchedulePage: View {
     @ObservedObject var runtime: AppRuntime
     var body: some View {
         Section {
@@ -365,7 +270,7 @@ private struct SchedulePage: View {
 
 // MARK: Notifications
 
-private struct NotificationsPage: View {
+struct NotificationsPage: View {
     @ObservedObject var runtime: AppRuntime
     var body: some View {
         Section {
@@ -395,7 +300,7 @@ private struct NotificationsPage: View {
 
 // MARK: Battery
 
-private struct BatteryPage: View {
+struct BatteryPage: View {
     @ObservedObject var runtime: AppRuntime
     @ObservedObject var session: AwakeSession
     var body: some View {
@@ -412,7 +317,7 @@ private struct BatteryPage: View {
 
 // MARK: Updates
 
-private struct UpdatesPage: View {
+struct UpdatesPage: View {
     @ObservedObject var runtime: AppRuntime
     var body: some View {
         Section {
@@ -444,7 +349,7 @@ private struct UpdatesPage: View {
 
 // MARK: About
 
-private struct AboutPage: View {
+struct AboutPage: View {
     @ObservedObject var runtime: AppRuntime
     @ObservedObject var session: AwakeSession
     var body: some View {

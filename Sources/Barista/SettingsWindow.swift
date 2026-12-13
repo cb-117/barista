@@ -59,27 +59,3 @@ struct ScheduleRuleEditor: View {
         }
     }
 }
-
-/// A plain window for Settings; this is a menu-bar app with no SwiftUI App scene.
-@MainActor
-final class SettingsWindowController {
-    private var window: NSWindow?
-    private let runtime: AppRuntime
-    init(runtime: AppRuntime) { self.runtime = runtime }
-
-    func show() {
-        if window == nil {
-            let controller = NSHostingController(rootView: CoffeeSettingsView(runtime: runtime, session: runtime.session))
-            let window = NSWindow(contentViewController: controller)
-            window.title = "Barista Settings"
-            window.styleMask = [.titled, .closable, .fullSizeContentView]
-            window.toolbar = NSToolbar()
-            window.toolbarStyle = .unified
-            window.isReleasedWhenClosed = false
-            window.center()
-            self.window = window
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
-    }
-}

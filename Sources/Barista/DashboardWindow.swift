@@ -117,7 +117,7 @@ struct DashboardView: View {
                     }
                 }
             }
-            Button("Open Usage & Limits…") { runtime.onShowUsage?(.overview) }.buttonStyle(.link)
+            Button("Limits & Agents") { runtime.onShowUsage?(.overview) }.buttonStyle(.link)
         }
     }
 
@@ -154,28 +154,5 @@ struct DashboardView: View {
         .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
         .padding(14)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
-@MainActor
-final class DashboardWindowController {
-    private var window: NSWindow?
-    private let runtime: AppRuntime
-    init(runtime: AppRuntime) { self.runtime = runtime }
-
-    func show() {
-        if window == nil {
-            let controller = NSHostingController(rootView: DashboardView(runtime: runtime, session: runtime.session))
-            let window = NSWindow(contentViewController: controller)
-            window.title = "Barista Dashboard"
-            window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
-            window.setContentSize(NSSize(width: 720, height: 600))
-            window.isReleasedWhenClosed = false
-            window.setFrameAutosaveName("BaristaDashboard")
-            window.center()
-            self.window = window
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
     }
 }

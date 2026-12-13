@@ -64,7 +64,8 @@ struct CoffeePopover: View {
             }
             // With no timer of your own, what's keeping the Mac awake matters most: show it first.
             if session.manualSession == nil && !tasks.isEmpty { taskList }
-            if let manual = session.manualSession { manualCard(manual) } else { durationPicker }
+            brewRing
+            if session.manualSession == nil { durationPicker }
             HStack {
                 Text("Keep display on").font(.system(size: 12))
                 Spacer()
@@ -75,7 +76,6 @@ struct CoffeePopover: View {
             if let error = inputError ?? session.error {
                 Text(error).font(.caption).foregroundStyle(.red).accessibilityLabel("Error: \(error)")
             }
-            primaryButton
             if session.manualSession != nil && !tasks.isEmpty { taskList }
             if let schedule = runtime.scheduleSummary {
                 HStack(spacing: 6) {
@@ -89,6 +89,7 @@ struct CoffeePopover: View {
                     }
                 }
             }
+            if !session.history.isEmpty { recentList }
             if let days = runtime.usage?.dailyActiveSeconds(days: 7), days.contains(where: { $0.seconds > 0 }) {
                 WeekSparkline(days: days, accent: accent) { runtime.onShowUsage?(.history) }
             }
@@ -199,40 +200,95 @@ struct CoffeePopover: View {
     private func chipBackground(_ selected: Bool) -> Color { selected ? accent.opacity(0.11) : Color.primary.opacity(0.04) }
     private func chipBorder(_ selected: Bool) -> Color { selected ? accent.opacity(0.5) : Color.primary.opacity(0.06) }
 
-    private func manualCard(_ lease: CoffeeLease) -> some View {
-        VStack(spacing: 8) {
-            Text(lease.expiresAt.map { AwakeSession.formatTime($0.timeIntervalSince(session.currentDate)) } ?? "∞")
-                .font(.system(size: 34, weight: .light, design: .rounded)).monospacedDigit()
-                .accessibilityLabel("Time remaining in your session")
-            if let end = lease.expiresAt {
-                ProgressView(value: session.progress)
-                HStack {
-                    Text("Until \(end.formatted(date: .omitted, time: .shortened))").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Spacer()
-                    Button { session.addTime(900) } label: { Label("15 min", systemImage: "plus").font(.system(size: 11, weight: .semibold)) }
-                        .buttonStyle(.plain).foregroundStyle(accent).accessibilityLabel("Add 15 minutes")
+    /// The panel's hero: one big ring. Resting, it says BREW and starts the chosen duration; awake, it
+    /// fills with your timer's progress, counts down, and stops on click.
+    private var brewRing: some View {
+        let manual = session.manualSession
+        let running = manual != nil
+        let progress = running ? (manual?.expiresAt == nil ? 1 : session.progress) : 0
+        return VStack(spacing: 10) {
+            Button {
+                if running { session.stopManual() } else { startSession() }
+            } label: {
+                ZStack {
+                    Circle().fill(RadialGradient(colors: [accent.opacity(running ? 0.22 : 0.10), .clear],
+                                                 center: .center, startRadius: 10, endRadius: 110))
+                    Circle().stroke(Color.primary.opacity(0.08), lineWidth: 8)
+                    Circle().trim(from: 0, to: manual?.expiresAt == nil ? 1 : max(0.001, 1 - progress))
+                        .stroke(AngularGradient(colors: [accent.opacity(0.6), accent, Color(red: 0.95, green: 0.62, blue: 0.38)], center: .center),
+                                style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .opacity(running ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.6), value: progress)
+                    if !running {
+                        Circle().stroke(accent.opacity(0.85), lineWidth: 2.5)
+                    }
+                    VStack(spacing: 4) {
+                        if let manual {
+                            Text(manual.expiresAt.map { AwakeSession.formatTime($0.timeIntervalSince(session.currentDate)) } ?? "∞")
+                                .font(.system(size: manual.expiresAt == nil ? 54 : 40, weight: .semibold, design: .rounded)).monospacedDigit()
+                                .contentTransition(.numericText())
+                            Text(manual.expiresAt.map { "until \($0.formatted(date: .omitted, time: .shortened))" } ?? "until you stop it")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text("CLICK TO STOP").font(.system(size: 9, weight: .bold)).tracking(1.2).foregroundStyle(accent).padding(.top, 4)
+                        } else {
+                            Text("BREW").font(.system(size: 42, weight: .bold, design: .rounded)).tracking(2)
+                            Text(durationCaption).font(.system(size: 10, weight: .bold)).tracking(1.2).foregroundStyle(accent)
+                        }
+                    }
                 }
-            } else {
-                Text("Until you stop it").font(.system(size: 11)).foregroundStyle(.secondary)
+                .frame(width: 190, height: 190)
+                .contentShape(Circle())
+            }
+            .buttonStyle(BrewButtonStyle())
+            .keyboardShortcut(.defaultAction)
+            .disabled(session.batteryBlocked && !running)
+            .accessibilityLabel(running ? "Stop your timer" : startTitle)
+            .help(running ? "Stop your timer. Tasks below keep your Mac awake on their own." : startTitle)
+            if let manual, manual.expiresAt != nil {
+                HStack(spacing: 8) {
+                    pill("+15 min") { session.addTime(900) }
+                    pill("+1 hour") { session.addTime(3600) }
+                }
             }
         }
-        .padding(14).frame(maxWidth: .infinity)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
     }
-
-    private var primaryButton: some View {
-        let running = session.manualSession != nil
-        return Button {
-            if running { session.stopManual() } else { startSession() }
-        } label: {
-            Label(running ? "Stop your timer" : startTitle, systemImage: running ? "stop.fill" : "cup.and.saucer.fill")
-                .font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 38)
-                .foregroundStyle(.white).background(accent, in: RoundedRectangle(cornerRadius: 10))
-                .contentShape(RoundedRectangle(cornerRadius: 10))
+    /// The last few sessions that ended: the same events notifications announce.
+    private var recentList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Recent").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            ForEach(session.history.prefix(3)) { completion in
+                HStack(spacing: 8) {
+                    Image(systemName: completion.reason == .batteryLow ? "battery.25" : completion.reason == .stopped ? "stop.circle" : "checkmark.circle")
+                        .foregroundStyle(accent).frame(width: 14)
+                    Text(completion.title).lineLimit(1)
+                    Text("· \(completion.reason.label)").foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(completion.endedAt, style: .relative).foregroundStyle(.secondary).monospacedDigit()
+                }
+                .font(.system(size: 11))
+            }
+        }
+    }
+    private var durationCaption: String {
+        switch duration {
+        case .quarter: "15 MINUTES"
+        case .hour: "1 HOUR"
+        case .fourHours: "4 HOURS"
+        case .indefinite: "UNTIL STOPPED"
+        case .custom: "\(customMinutes) MINUTES"
+        case .untilTime: "UNTIL \(until.formatted(date: .omitted, time: .shortened).uppercased())"
+        }
+    }
+    private func pill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(accent)
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .background(accent.opacity(0.12), in: Capsule())
         }
         .buttonStyle(.plain)
-        .keyboardShortcut(.defaultAction)
-        .disabled(session.batteryBlocked && !running)
     }
 
     /// Says how long the button will keep the Mac awake, so the choice above it is never ambiguous.
@@ -302,5 +358,14 @@ struct CoffeePopover: View {
         }
         inputError = nil
         runtime.startManual(seconds: seconds)
+    }
+}
+
+/// Presses in a little, like a real button.
+struct BrewButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
