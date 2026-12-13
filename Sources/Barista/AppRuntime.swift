@@ -278,6 +278,7 @@ final class AppRuntime: ObservableObject {
         UNUserNotificationCenter.current().delegate = notificationDelegate
         UNUserNotificationCenter.current().setNotificationCategories(NotificationDelegate.categories)
         enableLaunchAtLoginOnFirstInstall()
+        repairMovedAgents()
         configureShortcut()
         configureAgentAccess()
         refreshAgentStatus()
@@ -762,6 +763,21 @@ final class AppRuntime: ObservableObject {
         }
     }
     /// Agents installed on this Mac but not yet connected, unless the user waved the suggestion off.
+    /// Agents whose connection needs a repair: shown as a badge on Settings → Agents.
+    var agentsNeedingAttention: Int { HookAgent.allCases.filter { status(of: $0) == .moved }.count }
+    /// Hooks point at the CLI inside the app, so moving or updating Barista can leave them pointing at an
+    /// old path. You connected them, so repair them quietly instead of asking again.
+    /// Only for an installed copy: a build run from a source folder must never repoint your real hooks.
+    func repairMovedAgents() {
+        let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+        guard path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else { return refreshAgentStatus() }
+        refreshAgentStatus()
+        for agent in HookAgent.allCases where status(of: agent) == .moved {
+            try? AgentHooks.install(cliPath: cliPath, agent: agent)
+            if agent == .claude { try? ClaudeStatusLine.install(cliPath: cliPath) }
+        }
+        refreshAgentStatus()
+    }
     var agentsToSuggest: [HookAgent] {
         guard !defaults.bool(forKey: "agentSuggestionDismissed") else { return [] }
         return HookAgent.allCases.filter { status(of: $0) == .disconnected }
@@ -949,48 +965,5 @@ final class AppRuntime: ObservableObject {
         content.threadIdentifier = "sessions"
         let identifier = completion.reason == .batteryLow ? "battery-protection" : completion.id
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
-    }
-}
-
-/// Clicking a notification: the weekly summary opens History, a limit alert opens Usage & Limits, and any
-/// other (a session ended) opens the panel.
-/// macOS calls these on a background queue, so nothing here is main-actor isolated (see the 0.0.6 crash).
-final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
-    @MainActor var onOpen: ((UsageTab?) -> Void)?
-    /// "Keep awake 1 more hour" on a session-ended notification.
-    @MainActor var onKeepAwake: ((TimeInterval) -> Void)?
-
-    static let sessionCategory = "session-ended", limitCategory = "limit", weeklyCategory = "weekly"
-    static let keepAwakeHour = "keep-awake-hour", openUsage = "open-usage", openHistory = "open-history"
-    static var categories: Set<UNNotificationCategory> {
-        [UNNotificationCategory(identifier: sessionCategory,
-                                actions: [UNNotificationAction(identifier: keepAwakeHour, title: "Keep Awake 1 More Hour")],
-                                intentIdentifiers: []),
-         UNNotificationCategory(identifier: limitCategory,
-                                actions: [UNNotificationAction(identifier: openUsage, title: "Open Usage & Limits", options: .foreground)],
-                                intentIdentifiers: []),
-         UNNotificationCategory(identifier: weeklyCategory,
-                                actions: [UNNotificationAction(identifier: openHistory, title: "Open History", options: .foreground)],
-                                intentIdentifiers: [])]
-    }
-
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-                                withCompletionHandler completionHandler: @escaping () -> Void) {
-        let open = response.notification.request.content.userInfo["open"] as? String
-        let action = response.actionIdentifier
-        Task { @MainActor in
-            switch action {
-            case Self.keepAwakeHour: self.onKeepAwake?(3600)
-            case UNNotificationDismissActionIdentifier: break
-            case Self.openHistory: self.onOpen?(.history)
-            case Self.openUsage: self.onOpen?(.overview)
-            default: self.onOpen?(open == "history" ? .history : open == "overview" ? .overview : nil)
-            }
-        }
-        completionHandler()
-    }
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound])
     }
 }

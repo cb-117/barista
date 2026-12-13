@@ -225,7 +225,7 @@ struct CoffeePopover: View {
         return Button {
             if running { session.stopManual() } else { startSession() }
         } label: {
-            Label(running ? "Stop" : "Keep awake", systemImage: running ? "stop.fill" : "cup.and.saucer.fill")
+            Label(running ? "Stop your timer" : startTitle, systemImage: running ? "stop.fill" : "cup.and.saucer.fill")
                 .font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 38)
                 .foregroundStyle(.white).background(accent, in: RoundedRectangle(cornerRadius: 10))
                 .contentShape(RoundedRectangle(cornerRadius: 10))
@@ -233,6 +233,18 @@ struct CoffeePopover: View {
         .buttonStyle(.plain)
         .keyboardShortcut(.defaultAction)
         .disabled(session.batteryBlocked && !running)
+    }
+
+    /// Says how long the button will keep the Mac awake, so the choice above it is never ambiguous.
+    private var startTitle: String {
+        switch duration {
+        case .quarter: "Keep awake for 15 minutes"
+        case .hour: "Keep awake for 1 hour"
+        case .fourHours: "Keep awake for 4 hours"
+        case .indefinite: "Keep awake until stopped"
+        case .custom: "Keep awake for \(customMinutes) min"
+        case .untilTime: "Keep awake until \(until.formatted(date: .omitted, time: .shortened))"
+        }
     }
 
     private var taskList: some View {
@@ -257,6 +269,7 @@ struct CoffeePopover: View {
         HStack(spacing: 4) {
             if session.sessions.count > 1 {
                 Button("Stop all") { session.stop() }
+                    .accessibilityHint("Lets your Mac sleep again. Commands and agents keep running.")
                     .help("End every awake session. Commands and agents keep running.")
             }
             Button { runtime.onShowUsage?(.overview) } label: {
@@ -287,107 +300,5 @@ struct CoffeePopover: View {
         }
         inputError = nil
         runtime.startManual(seconds: seconds)
-    }
-}
-
-struct NoticeBanner: View {
-    let text: String
-    var actionTitle: String? = nil
-    var action: () -> Void = {}
-    let dismiss: () -> Void
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(text).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
-                if let actionTitle {
-                    Button(actionTitle, action: action)
-                        .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(CoffeeTheme.accent)
-                }
-            }
-            Spacer(minLength: 0)
-            Button(action: dismiss) { Image(systemName: "xmark.circle.fill") }
-                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss notice")
-        }
-        .padding(10).background(CoffeeTheme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
-    }
-}
-
-struct UpdateBanner: View {
-    let update: AvailableUpdate
-    @ObservedObject var runtime: AppRuntime
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "arrow.down.circle.fill").foregroundStyle(CoffeeTheme.accent)
-            Text(runtime.isInstallingUpdate ? "Updating to \(update.version)…" : "Barista \(update.version) is available")
-                .font(.system(size: 11, weight: .medium))
-            Spacer(minLength: 0)
-            if runtime.isInstallingUpdate {
-                ProgressView().controlSize(.small)
-            } else {
-                Button(runtime.canInstallUpdate ? "Update" : "Download") { runtime.installUpdate() }
-                    .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(CoffeeTheme.accent)
-                    .help(runtime.canInstallUpdate ? "Install the update and relaunch Barista. Your sessions stop while it restarts." : "Open the download")
-                Button { runtime.dismissUpdate() } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss update")
-            }
-        }
-        .padding(10).background(CoffeeTheme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
-    }
-}
-
-struct AgentSuggestionBanner: View {
-    @ObservedObject var runtime: AppRuntime
-    var body: some View {
-        let names = ListFormatter.localizedString(byJoining: runtime.agentsToSuggest.map(\.displayName))
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "sparkles").foregroundStyle(CoffeeTheme.accent)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Keep your Mac awake while \(names) works?").font(.system(size: 11, weight: .medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Connect") { runtime.connectSuggestedAgents() }
-                    .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(CoffeeTheme.accent)
-            }
-            Spacer(minLength: 0)
-            Button { runtime.dismissAgentSuggestion() } label: { Image(systemName: "xmark.circle.fill") }
-                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Not now")
-        }
-        .padding(10).background(CoffeeTheme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
-    }
-}
-
-/// The last seven days of active time; click for History.
-struct WeekSparkline: View {
-    let days: [(date: Date, seconds: Int)]
-    let accent: Color
-    let action: () -> Void
-
-    var body: some View {
-        let peak = max(1, days.map(\.seconds).max() ?? 1)
-        let total = days.reduce(0) { $0 + $1.seconds }
-        Button(action: action) {
-            HStack(alignment: .bottom, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Last 7 days").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                    Text(UsageReport.formatDuration(total)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                }
-                Spacer(minLength: 8)
-                HStack(alignment: .bottom, spacing: 3) {
-                    ForEach(Array(days.enumerated()), id: \.offset) { index, day in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(day.seconds > 0 ? accent.opacity(index == days.count - 1 ? 1 : 0.55) : Color.primary.opacity(0.12))
-                            .frame(width: 9, height: max(3, 26 * CGFloat(day.seconds) / CGFloat(peak)))
-                            .help("\(day.date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())): \(UsageReport.formatDuration(day.seconds))")
-                    }
-                }
-                .frame(height: 26, alignment: .bottom)
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .help("Active time per day across your projects. Click for History.")
-        .accessibilityLabel("Last 7 days: \(UsageReport.formatDuration(total)) active. Open History.")
     }
 }
