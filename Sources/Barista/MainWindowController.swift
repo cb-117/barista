@@ -331,6 +331,8 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate,
 /// is a string, its Content-Security-Policy allows no fetches, and every navigation away is cancelled.
 @MainActor
 final class ReportWebView: WKWebView, WKNavigationDelegate {
+    /// One click works even when the window wasn't focused, like the native pages.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     private let runtime: AppRuntime
     private var ready = false
     private var lastJSON: String?

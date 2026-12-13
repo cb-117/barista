@@ -14,6 +14,13 @@ public struct SystemMetrics: Sendable, Equatable {
     /// nominal, fair, serious, or critical.
     public var thermal: String
     public var uptime: TimeInterval
+    /// 1-, 5-, and 15-minute load averages, and the number of CPU cores to compare them with.
+    public var load: [Double] = []
+    public var cores: Int = ProcessInfo.processInfo.activeProcessorCount
+    public var swapUsed: UInt64 = 0
+    public var lowPowerMode: Bool = false
+    /// Memory pressure the way macOS judges it: normal, warning, or critical.
+    public var memoryPressure: String = "normal"
 
     public var memoryPercent: Double { memoryTotal == 0 ? 0 : Double(memoryUsed) / Double(memoryTotal) * 100 }
     public var diskUsedPercent: Double { diskTotal == 0 ? 0 : Double(diskTotal - min(diskFree, diskTotal)) / Double(diskTotal) * 100 }
@@ -36,9 +43,21 @@ public final class SystemMonitor: @unchecked Sendable {
         }
         let memory = Self.memory()
         let disk = Self.disk()
-        return SystemMetrics(cpuPercent: cpu, memoryUsed: memory.used, memoryTotal: memory.total,
-                             diskFree: disk.free, diskTotal: disk.total, battery: SystemState.battery(),
-                             thermal: Self.thermal(), uptime: ProcessInfo.processInfo.systemUptime)
+        var metrics = SystemMetrics(cpuPercent: cpu, memoryUsed: memory.used, memoryTotal: memory.total,
+                                    diskFree: disk.free, diskTotal: disk.total, battery: SystemState.battery(),
+                                    thermal: Self.thermal(), uptime: ProcessInfo.processInfo.systemUptime)
+        var averages = [Double](repeating: 0, count: 3)
+        if getloadavg(&averages, 3) == 3 { metrics.load = averages.map { ($0 * 100).rounded() / 100 } }
+        var swap = xsw_usage()
+        var size = MemoryLayout<xsw_usage>.size
+        if sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0 { metrics.swapUsed = swap.xsu_used }
+        metrics.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        var level: Int32 = 1
+        size = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 {
+            metrics.memoryPressure = level >= 4 ? "critical" : level >= 2 ? "warning" : "normal"
+        }
+        return metrics
     }
 
     /// Busy and total ticks summed over every core.

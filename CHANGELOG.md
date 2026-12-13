@@ -13,7 +13,9 @@ new version and date, and start a fresh **Unreleased** section above it.
 - **Widgets.** Small, medium, and large Barista widgets for the desktop and Notification Center (macOS 14 and later): whether your Mac is awake, a live countdown, what's keeping it awake, and your Claude and ChatGPT limits. Buttons start a 1-hour timer or stop yours. The widget only reads a small status file; the app does the work.
 - **One Barista window.** Dashboard, Limits, Projects, History, and every setting live in one window with a sidebar that can shrink to icons. Barista shows in the Dock only while it's open. Open it from the panel, the right-click menu, by opening Barista again from Finder or Spotlight, or with the global shortcut plus D.
 - **Dashboard.** Your timer, live CPU, memory, storage, and battery gauges, what's keeping your Mac awake, plan limits, today and this week, and the last seven days.
-- **New Limits page.** Wide limit bars with the pace mark and time to reset, then cost or tokens by agent, a daily chart, totals, tokens by type, and every model ranked.
+- **Limits, Spend, and Prompts.** Limits shows only plan meters (pace mark, time to reset) for Claude and ChatGPT, with Cursor and Grok Build noted. Spend has the period's cost or tokens by agent, a daily chart, totals, tokens by type, and a ranked model table. Prompts lists what you asked Claude Code and Codex in the last 30 days, searchable, read from their logs on this Mac and never kept or sent.
+- **More MCP read tools.** `barista_system`, `barista_limits`, `barista_spend`, `barista_projects`, `barista_days`, and `barista_prompts`, all local and read-only.
+- **Mac health on the Dashboard.** Load against cores, memory pressure, swap, Low Power Mode, heat, and uptime, next to the CPU, memory, storage, and battery gauges.
 - **GitHub Copilot CLI and Grok Build.** Connect them in Agents. Grok also runs Claude Code's hooks, so Barista counts a Grok session once.
 - **Schedule presets.** Workdays 8–5, every day 9–6, overnight, weekends, or always on, in one click.
 - **Appearance.** System, Light, or Dark in General.
@@ -29,7 +31,7 @@ new version and date, and start a fresh **Unreleased** section above it.
 - **Brew ring.** The panel's timer is one big ring: click BREW to start, click again to stop. A Recent list shows what just ended.
 - **Menu-bar cup.** A hand-drawn cup fills with coffee while awake and stays put; the countdown beside it is now optional (General).
 - **Click and hold.** Clicking the cup turns keeping awake on and off; pressing and holding opens the panel. The global shortcut plus B also opens it.
-- **Refreshed icon** on Mac, Windows, and Linux.
+- **New icon** on Mac, Windows, and Linux: the menu-bar cup, large, in cream on a warm tile.
 
 ## [0.1.2] - 2026-11-25
 

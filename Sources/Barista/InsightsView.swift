@@ -6,7 +6,10 @@ import SwiftUI
 /// The Limits page: plan limits as wide bars with pace and reset, then cost and tokens for the period,
 /// a daily chart, tokens by type, and every model ranked.
 struct InsightsView: View {
+    /// Limits shows only the plan meters; Spend shows cost and tokens for the period.
+    enum Mode { case limits, spend }
     @ObservedObject var runtime: AppRuntime
+    var mode: Mode = .limits
     @AppStorage("usagePeriod") private var usagePeriod: String = UsagePeriod.week.rawValue
     @State private var measure: Measure = .cost
     var showTab: (UsageTab) -> Void = { _ in }
@@ -18,18 +21,20 @@ struct InsightsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                limits
-                if let period {
-                    Divider()
+                if mode == .limits {
+                    limits
+                    Text("As each service reports them. Claude Code, Cowork, and Claude chat share your Claude plan; Codex and the ChatGPT app share your ChatGPT plan. The white mark is where even use would be by now.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if let period {
                     header(period)
                     totals(period)
                     tokensByType(period)
                     breakdown(period)
+                    Text("From each agent’s logs on this Mac. Costs are estimates at API list prices, not what a subscription charges.")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text(runtime.isRefreshingUsage ? "Reading agent logs…" : "No usage yet").foregroundStyle(.secondary)
                 }
-                Text("From each agent’s logs on this Mac. Costs are estimates at API list prices, not what a subscription charges.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             .padding(28)
             .frame(maxWidth: 1000, alignment: .leading)
@@ -48,19 +53,42 @@ struct InsightsView: View {
                 if runtime.isRefreshingUsage { ProgressView().controlSize(.small) }
                 else { Button("Refresh") { runtime.refreshUsage(force: true) }.buttonStyle(.link) }
             }
-            let plans = runtime.usage?.limits.filter(\.available) ?? []
-            if plans.isEmpty {
-                Text("No plan limits yet. Connect Claude Code or Codex under Agents.").foregroundStyle(.secondary)
-            }
-            ForEach(plans, id: \.agent) { plan in
+            ForEach(runtime.usage?.limits ?? [], id: \.agent) { plan in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 7) {
                         VendorLogo(vendor: VendorLogo.vendor(plan.agent), fallback: AgentStyle.symbol(plan.agent), size: 16)
-                        Text(plan.name).font(.headline)
+                        Text(planTitle(plan)).font(.headline)
+                        if let name = plan.plan { Text(name).font(.caption).foregroundStyle(.secondary) }
                     }
-                    ForEach(plan.windows, id: \.id) { window in LimitCard(window: window, color: AgentStyle.color(plan.agent)) }
+                    if plan.available, !plan.windows.isEmpty {
+                        ForEach(plan.windows, id: \.id) { window in LimitCard(window: window, color: AgentStyle.color(plan.agent)) }
+                    } else {
+                        UnavailableCard(text: unavailableText(plan.agent))
+                    }
                 }
             }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    VendorLogo(vendor: "grok", fallback: "cube", size: 16)
+                    Text("Grok Build").font(.headline)
+                }
+                UnavailableCard(text: "Grok Build doesn’t share plan limits with other apps yet. Its sessions keep your Mac awake and count in Spend once it writes usage to disk.")
+            }
+        }
+    }
+
+    private func planTitle(_ plan: PlanLimits) -> String {
+        switch plan.agent {
+        case .claude: "Claude · Claude Code, Cowork, and chat"
+        case .codex: "ChatGPT · Codex and the ChatGPT app"
+        case .cursor: "Cursor"
+        }
+    }
+    private func unavailableText(_ agent: UsageAgent) -> String {
+        switch agent {
+        case .claude: "No data yet. Turn on Claude under Agents → Accounts, or run Claude Code once."
+        case .codex: "No data yet. Turn on ChatGPT under Agents → Accounts, or run Codex once."
+        case .cursor: "Cursor doesn’t share plan limits with other apps."
         }
     }
 
@@ -182,45 +210,17 @@ struct InsightsView: View {
 
     private func breakdown(_ period: PeriodUsage) -> some View {
         let models = period.agents.flatMap { agent in agent.models.map { (agent: agent.agent, totals: $0) } }
-            .sorted { measureValue($0.totals) > measureValue($1.totals) }
         let total = max(0.0001, models.reduce(0) { $0 + measureValue($1.totals) })
-        return VStack(alignment: .leading, spacing: 0) {
+        let rows = models.map { ModelRow(agent: $0.agent, totals: $0.totals, share: measureValue($0.totals) / total) }
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Breakdown").font(.headline)
+                Text("Models").font(.headline)
                 Spacer()
                 Button("Projects") { showTab(.projects) }.buttonStyle(.link)
                 Button("History") { showTab(.history) }.buttonStyle(.link)
             }
-            .padding(.bottom, 10)
-            HStack {
-                Text("#").frame(width: 24, alignment: .leading)
-                Text("Model")
-                Spacer()
-                Text("Cost").frame(width: 100, alignment: .trailing)
-                Text("Share").frame(width: 70, alignment: .trailing)
-                Text("Tokens").frame(width: 80, alignment: .trailing)
-            }
-            .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
-            Divider()
-            ForEach(Array(models.prefix(12).enumerated()), id: \.offset) { index, item in
-                let share = measureValue(item.totals) / total
-                HStack {
-                    Text("\(index + 1)").foregroundStyle(.secondary).frame(width: 24, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            VendorLogo(vendor: VendorLogo.vendor(item.agent), fallback: AgentStyle.symbol(item.agent), size: 13)
-                                .foregroundStyle(AgentStyle.color(item.agent))
-                            Text(item.totals.model)
-                        }
-                        Capsule().fill(AgentStyle.color(item.agent)).frame(width: max(4, 160 * share), height: 3)
-                    }
-                    Spacer()
-                    Text(item.totals.estimatedCost.map(money) ?? "—").monospacedDigit().frame(width: 100, alignment: .trailing)
-                    Text(percent(share)).foregroundStyle(.secondary).monospacedDigit().frame(width: 70, alignment: .trailing)
-                    Text(compact(item.totals.totalTokens)).foregroundStyle(.secondary).monospacedDigit().frame(width: 80, alignment: .trailing)
-                }
-                .padding(.vertical, 9)
-                Divider().opacity(0.5)
+            if #available(macOS 14.0, *) {
+                ModelTable(rows: rows).frame(height: CGFloat(min(rows.count, 14)) * 28 + 34)
             }
         }
     }
@@ -323,6 +323,16 @@ private struct LimitCard: View {
     }
 }
 
+private struct UnavailableCard: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.callout).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
 /// Each agent's mark and color, used across usage views.
 enum AgentStyle {
     static func color(_ agent: UsageAgent) -> Color {
@@ -339,4 +349,68 @@ enum AgentStyle {
         case .cursor: "cursorarrow.rays"
         }
     }
+}
+
+struct ModelRow: Identifiable {
+    var id: String { "\(agent.rawValue)-\(totals.model)" }
+    let agent: UsageAgent
+    let totals: UsageTotals
+    let share: Double
+    var model: String { totals.model }
+    var cost: Double { totals.estimatedCost ?? 0 }
+    var tokens: Int { totals.totalTokens }
+    var input: Int { totals.inputTokens }
+    var output: Int { totals.outputTokens }
+    var cacheRead: Int { totals.cacheReadTokens }
+    var sessions: Int { totals.sessions }
+    var agentName: String { agent.displayName }
+}
+
+/// Every model in the period: click a header to sort, drag edges to resize, right-click a header to pick columns.
+@available(macOS 14.0, *)
+struct ModelTable: View {
+    let rows: [ModelRow]
+    @State private var sort = [KeyPathComparator(\ModelRow.cost, order: .reverse)]
+    @SceneStorage("modelColumns") private var columns: TableColumnCustomization<ModelRow>
+
+    var body: some View {
+        Table(rows.sorted(using: sort), sortOrder: $sort, columnCustomization: $columns) {
+            TableColumn("Model", value: \.model) { row in
+                HStack(spacing: 6) {
+                    VendorLogo(vendor: VendorLogo.vendor(row.agent), fallback: AgentStyle.symbol(row.agent), size: 12)
+                    Text(row.model).lineLimit(1)
+                }
+            }
+            .width(min: 140, ideal: 220).customizationID("model")
+            TableColumn("Agent", value: \.agentName) { Text($0.agentName).foregroundStyle(.secondary) }
+                .width(min: 70, ideal: 100).customizationID("agent")
+            TableColumn("Cost", value: \.cost) { Text(money($0.cost)).monospacedDigit() }
+                .width(min: 70, ideal: 90).customizationID("cost")
+            TableColumn("Share", value: \.share) { row in
+                HStack(spacing: 6) {
+                    Capsule().fill(AgentStyle.color(row.agent)).frame(width: max(3, 50 * row.share), height: 4)
+                    Text(row.share.formatted(.percent.precision(.fractionLength(1)))).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            .width(min: 90, ideal: 110).customizationID("share")
+            TableColumn("Tokens", value: \.tokens) { Text(compact($0.tokens)).monospacedDigit() }
+                .width(min: 60, ideal: 80).customizationID("tokens")
+            TableColumn("Input", value: \.input) { Text(compact($0.input)).monospacedDigit().foregroundStyle(.secondary) }
+                .width(min: 60, ideal: 70).customizationID("input").defaultVisibility(.hidden)
+            TableColumn("Output", value: \.output) { Text(compact($0.output)).monospacedDigit().foregroundStyle(.secondary) }
+                .width(min: 60, ideal: 70).customizationID("output").defaultVisibility(.hidden)
+            TableColumn("Cache read", value: \.cacheRead) { Text(compact($0.cacheRead)).monospacedDigit().foregroundStyle(.secondary) }
+                .width(min: 70, ideal: 80).customizationID("cacheRead").defaultVisibility(.hidden)
+            TableColumn("Sessions", value: \.sessions) { Text("\($0.sessions)").monospacedDigit().foregroundStyle(.secondary) }
+                .width(min: 60, ideal: 70).customizationID("sessions").defaultVisibility(.hidden)
+        }
+        .contextMenu(forSelectionType: ModelRow.ID.self) { ids in
+            Button("Copy model name") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(rows.filter { ids.contains($0.id) }.map(\.model).joined(separator: "\n"), forType: .string)
+            }
+        }
+    }
+    private func money(_ value: Double) -> String { value.formatted(.currency(code: "USD").precision(.fractionLength(value >= 1000 ? 0 : 2))) }
+    private func compact(_ value: Int) -> String { value.formatted(.number.notation(.compactName).precision(.significantDigits(3))) }
 }

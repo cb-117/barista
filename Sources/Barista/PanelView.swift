@@ -89,6 +89,7 @@ struct CoffeePopover: View {
                     }
                 }
             }
+            glance
             if !session.history.isEmpty { recentList }
             if let days = runtime.usage?.dailyActiveSeconds(days: 7), days.contains(where: { $0.seconds > 0 }) {
                 WeekSparkline(days: days, accent: accent) { runtime.onShowUsage?(.history) }
@@ -100,6 +101,8 @@ struct CoffeePopover: View {
         .tint(accent)
         // A typing mistake from the last time the panel was open shouldn't hide a newer start failure.
         .onReceive(runtime.panelWillShow) { inputError = nil }
+        .onAppear { runtime.watchMetrics(true) }
+        .onDisappear { runtime.watchMetrics(false) }
         .onAppear {
             session.refresh()
             runtime.refreshAgentStatus()
@@ -125,6 +128,7 @@ struct CoffeePopover: View {
             }
             .buttonStyle(.plain)
             .help("Open Barista: Dashboard, Limits, Agents, and Settings")
+            .focusable(false)
             .padding(.leading, 6)
         }
         .accessibilityElement(children: .combine)
@@ -265,6 +269,72 @@ struct CoffeePopover: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
     }
+    /// At a glance: this Mac's CPU and memory, the two busiest plan limits, and today's spend.
+    /// Each part opens the matching page in Barista.
+    private var glance: some View {
+        let metrics = runtime.metrics
+        let windows = (runtime.usage?.limits ?? []).filter(\.available)
+            .flatMap { plan in plan.windows.map { (plan, $0) } }
+            .sorted { $0.1.usedPercent > $1.1.usedPercent }.prefix(2)
+        let today = runtime.usage?.periods.first { $0.period == .today }
+        return VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                miniGauge("CPU", metrics?.cpuPercent)
+                miniGauge("RAM", metrics?.memoryPercent)
+                miniGauge("Disk", metrics?.diskUsedPercent)
+                if let today, today.estimatedCost > 0 {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(today.estimatedCost.formatted(.currency(code: "USD").precision(.fractionLength(0))))
+                            .font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit()
+                        Text("today").font(.system(size: 9)).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { runtime.onShowDashboard?() }
+            .help("Open the Dashboard")
+            ForEach(Array(windows), id: \.1.id) { plan, window in
+                Button { runtime.onShowUsage?(.overview) } label: {
+                    HStack(spacing: 8) {
+                        Text("\(plan.agent == .claude ? "Claude" : "ChatGPT") \(window.label)").font(.system(size: 11)).foregroundStyle(.secondary)
+                            .frame(width: 104, alignment: .leading).lineLimit(1)
+                        GeometryReader { geometry in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.primary.opacity(0.08))
+                                Capsule().fill(window.usedPercent >= 95 ? Color.red : window.pace == "over" ? Color.orange : accent)
+                                    .frame(width: geometry.size.width * min(1, window.usedPercent / 100))
+                            }
+                        }
+                        .frame(height: 6)
+                        Text("\(Int(window.usedPercent.rounded()))%").font(.system(size: 11, weight: .semibold)).monospacedDigit().frame(width: 34, alignment: .trailing)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Open Limits")
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+    }
+    private func miniGauge(_ title: String, _ value: Double?) -> some View {
+        HStack(spacing: 6) {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.1), lineWidth: 3)
+                Circle().trim(from: 0, to: (value ?? 0) / 100)
+                    .stroke((value ?? 0) >= 90 ? Color.red : (value ?? 0) >= 75 ? Color.orange : accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeInOut(duration: 0.4), value: value)
+            }
+            .frame(width: 20, height: 20)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(value.map { "\(Int($0.rounded()))%" } ?? "–").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+                Text(title).font(.system(size: 9)).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     /// The last few sessions that ended: the same events notifications announce.
     private var recentList: some View {
         VStack(alignment: .leading, spacing: 6) {

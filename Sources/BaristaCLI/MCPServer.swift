@@ -83,6 +83,7 @@ struct MCPServer {
         guard Set(arguments.keys).isSubset(of: Set(properties.keys)), required.allSatisfy({ arguments[$0] != nil }) else {
             throw RPCError(code: -32602, message: "Unexpected or missing arguments for \(name).")
         }
+        if let reply = readTool(name, arguments) { return reply }
         if name == "barista_usage" {
             // Read from local logs in this process; the app isn't involved.
             let period: UsagePeriod
@@ -125,6 +126,99 @@ struct MCPServer {
             return ["content": [["type": "text", "text": text]], "structuredContent": try JSONSerialization.jsonObject(with: data), "isError": !reply.ok]
         } catch {
             return ["content": [["type": "text", "text": error.localizedDescription]], "isError": true]
+        }
+    }
+
+    // MARK: Read tools (local logs only; the app isn't involved)
+
+    private func result(_ object: Any) -> [String: Any] {
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
+        return ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]], "structuredContent": object, "isError": false]
+    }
+    private func failure(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": true] }
+    private func period(_ arguments: [String: Any]) -> UsagePeriod? {
+        guard let text = arguments["period"] as? String else { return arguments["period"] == nil ? .week : nil }
+        return UsagePeriod(rawValue: text)
+    }
+    private func round2(_ value: Double?) -> Any { value.map { ($0 * 100).rounded() / 100 } ?? NSNull() }
+
+    /// barista_limits, barista_spend, barista_projects, barista_days, barista_prompts; nil for other tools.
+    private func readTool(_ name: String, _ arguments: [String: Any]) -> [String: Any]? {
+        switch name {
+        case "barista_system":
+            let monitor = SystemMonitor()
+            _ = monitor.sample()
+            usleep(500_000)
+            let m = monitor.sample()
+            return result([
+                "cpuPercent": round2(m.cpuPercent), "cores": m.cores, "loadAverage": m.load,
+                "memory": ["usedBytes": m.memoryUsed, "totalBytes": m.memoryTotal, "percent": round2(m.memoryPercent), "pressure": m.memoryPressure, "swapUsedBytes": m.swapUsed],
+                "startupDisk": ["freeBytes": m.diskFree, "totalBytes": m.diskTotal, "usedPercent": round2(m.diskUsedPercent)],
+                "power": ["batteryPercent": m.battery.map { $0.percent as Any } ?? NSNull(), "onBattery": m.battery?.onBattery ?? false, "lowPowerMode": m.lowPowerMode],
+                "thermal": m.thermal, "uptimeSeconds": Int(m.uptime),
+            ])
+        case "barista_limits":
+            let report = UsageStore.report(periods: [.today])
+            let plans: [[String: Any]] = report.limits.map { plan in
+                ["agent": plan.agent.rawValue, "name": plan.name, "plan": plan.plan ?? NSNull(), "available": plan.available,
+                 "windows": plan.windows.map { window -> [String: Any] in
+                     ["label": window.label, "usedPercent": window.usedPercent, "resetsAt": window.resetsAt.map { ISO8601DateFormatter().string(from: $0) } ?? NSNull(),
+                      "projectedPercent": window.projectedPercent ?? NSNull(), "pace": window.pace ?? NSNull(),
+                      "runsOutAt": window.limitAt.map { ISO8601DateFormatter().string(from: $0) } ?? NSNull()]
+                 }]
+            }
+            return result(["plans": plans])
+        case "barista_spend":
+            guard let period = period(arguments) else { return failure("period must be today, week, month, or all.") }
+            guard let usage = UsageStore.report(periods: [period]).periods.first else { return result([:]) }
+            let models = usage.agents.flatMap { agent in agent.models.map { (agent.agent, $0) } }
+                .sorted { ($0.1.estimatedCost ?? 0) > ($1.1.estimatedCost ?? 0) }
+            return result([
+                "period": period.rawValue, "estimatedCost": round2(usage.estimatedCost), "totalTokens": usage.totalTokens,
+                "agents": usage.agents.map { ["agent": $0.agent.rawValue, "sessions": $0.totals.sessions, "tokens": $0.totals.totalTokens,
+                                              "estimatedCost": round2($0.totals.estimatedCost)] as [String: Any] },
+                "tokensByType": ["input": usage.agents.reduce(0) { $0 + $1.totals.inputTokens },
+                                 "output": usage.agents.reduce(0) { $0 + $1.totals.outputTokens },
+                                 "cacheRead": usage.agents.reduce(0) { $0 + $1.totals.cacheReadTokens },
+                                 "cacheWrite": usage.agents.reduce(0) { $0 + $1.totals.cacheWriteTokens }],
+                "models": models.prefix(20).map { ["agent": $0.0.rawValue, "model": $0.1.model, "tokens": $0.1.totalTokens,
+                                                   "estimatedCost": round2($0.1.estimatedCost)] as [String: Any] },
+                "note": UsageReport.estimateNote,
+            ])
+        case "barista_projects":
+            guard let period = period(arguments) else { return failure("period must be today, week, month, or all.") }
+            let limit = min(100, max(1, (arguments["limit"] as? NSNumber)?.intValue ?? 15))
+            let projects = UsageStore.report(periods: [period]).periods.first?.projects ?? []
+            return result(["period": period.rawValue, "projects": projects.prefix(limit).map { project -> [String: Any] in
+                ["name": project.name, "folder": project.project ?? NSNull(), "activeMinutes": project.totals.activeSeconds / 60,
+                 "sessions": project.totals.sessions, "tokens": project.totals.totalTokens, "estimatedCost": round2(project.totals.estimatedCost),
+                 "agents": project.agents.map(\.agent.rawValue)]
+            }])
+        case "barista_days":
+            let count = min(90, max(1, (arguments["days"] as? NSNumber)?.intValue ?? 14))
+            let all = UsageStore.report(periods: [.all]).periods.first?.projects ?? []
+            var days: [String: (Int, Int, Double)] = [:]
+            for project in all { for day in project.days {
+                let current = days[day.date] ?? (0, 0, 0)
+                days[day.date] = (current.0 + day.activeSeconds, current.1 + day.totalTokens, current.2 + day.estimatedCost)
+            } }
+            let rows = days.keys.sorted(by: >).prefix(count).map { key -> [String: Any] in
+                let value = days[key]!
+                return ["date": key, "activeMinutes": value.0 / 60, "tokens": value.1, "estimatedCost": round2(value.2)]
+            }
+            return result(["days": rows])
+        case "barista_prompts":
+            let days = min(90, max(1, (arguments["days"] as? NSNumber)?.intValue ?? 7))
+            let limit = min(200, max(1, (arguments["limit"] as? NSNumber)?.intValue ?? 30))
+            let search = (arguments["search"] as? String)?.lowercased() ?? ""
+            let agent = arguments["agent"] as? String
+            let prompts = PromptLog.recent(days: days, limit: 5000).filter {
+                (agent == nil || $0.agent == agent) && (search.isEmpty || $0.text.lowercased().contains(search) || ($0.project ?? "").lowercased().contains(search))
+            }
+            return result(["prompts": prompts.prefix(limit).map { ["agent": $0.agent, "date": ISO8601DateFormatter().string(from: $0.date),
+                                                                    "project": $0.project ?? NSNull(), "text": String($0.text.prefix(2000))] as [String: Any] }])
+        default:
+            return nil
         }
     }
 
@@ -174,6 +268,23 @@ struct MCPServer {
             tool("barista_extend", title: "Extend a session timer", description: "Add seconds to an existing timer within its original hard limit.", properties: ["id": id, "seconds": ttl], required: ["id", "seconds"]),
             tool("barista_release", title: "Release your awake session", description: "Release your own session when work completes or waits for user input. Other sessions remain active. Repeated releases are safe.", properties: ["id": id], required: ["id"]),
             tool("barista_history", title: "Read recent session completions", description: "Read the last 20 local session summaries and reasons they ended. No command arguments or output are recorded.", readOnly: true),
+            tool("barista_system", title: "Read this Mac's health", description: "CPU, load average, memory and memory pressure, swap, startup-disk space, battery and Low Power Mode, heat, and uptime, sampled now.", readOnly: true),
+            tool("barista_limits", title: "Read plan limits", description: "Each plan’s limits (Claude, ChatGPT): percent used, when it resets, and pace (projected percent at the reset, and when it runs out if that comes first).", readOnly: true),
+            tool("barista_spend", title: "Read spend", description: "Estimated cost and tokens for a period: per agent, tokens by type, and the top models. Costs are estimates at API list prices, not what a subscription charges.", properties: [
+                "period": ["type": "string", "enum": ["today", "week", "month", "all"], "default": "week"]
+            ], readOnly: true),
+            tool("barista_projects", title: "Read projects", description: "Active time, sessions, tokens, and estimated cost per project (Git repository) for a period, busiest first.", properties: [
+                "period": ["type": "string", "enum": ["today", "week", "month", "all"], "default": "week"],
+                "limit": ["type": "integer", "minimum": 1, "maximum": 100, "default": 15]
+            ], readOnly: true),
+            tool("barista_days", title: "Read daily history", description: "Active time, tokens, and estimated cost per day, newest first.", properties: [
+                "days": ["type": "integer", "minimum": 1, "maximum": 90, "default": 14]
+            ], readOnly: true),
+            tool("barista_prompts", title: "Search your prompts", description: "Prompts you sent Claude Code and Codex, from their logs on this Mac, newest first. Filter by text, agent, and days. Read-only; nothing leaves this Mac except what the calling agent shows you.", properties: [
+                "search": ["type": "string", "maxLength": 200], "agent": ["type": "string", "enum": ["claude", "codex", "cursor", "copilot", "grok"]],
+                "days": ["type": "integer", "minimum": 1, "maximum": 90, "default": 7],
+                "limit": ["type": "integer", "minimum": 1, "maximum": 200, "default": 30]
+            ], readOnly: true),
             tool("barista_usage", title: "Read agent token usage", description: "Sessions, requests, and tokens per agent (Claude Code, Codex, Cursor) and model for a period, from local logs, with costs estimated at API list prices (not what a subscription charges). Cursor reports turns and active time instead of tokens. Also active time, sessions, tokens, models, and cost per project (Git repository). Also each plan’s limits (percent used and reset time) with pace: projectedPercent at the reset, and limitAt when a limit is on course to run out first. Check it before starting a large job.", properties: [
                 "period": ["type": "string", "enum": ["today", "week", "month", "all"], "default": "week"]
             ], readOnly: true)

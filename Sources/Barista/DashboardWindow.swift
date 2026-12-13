@@ -14,6 +14,7 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 16) {
                 hero
                 metricsRow
+                performanceRow
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                     tasksCard
                     limitsCard
@@ -116,6 +117,29 @@ struct DashboardView: View {
                     .background(.red, in: Capsule()).offset(y: -10)
             }
         }
+    }
+    /// Load, memory pressure, swap, power, heat, and uptime: one line of pills.
+    private var performanceRow: some View {
+        let m = runtime.metrics
+        return HStack(spacing: 8) {
+            if let m {
+                pill("speedometer", "Load \(m.load.first.map { String(format: "%.1f", $0) } ?? "–") / \(m.cores) cores",
+                     warn: (m.load.first ?? 0) > Double(m.cores))
+                pill("memorychip", "Pressure \(m.memoryPressure)", warn: m.memoryPressure != "normal")
+                pill("arrow.left.arrow.right", "Swap \(bytes(m.swapUsed))", warn: m.swapUsed > 4 << 30)
+                pill(m.lowPowerMode ? "leaf.fill" : "bolt", m.lowPowerMode ? "Low Power Mode" : (m.battery?.onBattery == true ? "On battery" : "On power"), warn: false)
+                pill("thermometer.medium", "Thermal \(m.thermal)", warn: m.thermal == "serious" || m.thermal == "critical")
+                pill("clock", "Up \(uptime(m.uptime))", warn: false)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+    private func pill(_ symbol: String, _ text: String, warn: Bool) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.caption.weight(.medium)).lineLimit(1)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background((warn ? Color.orange : Color.primary).opacity(warn ? 0.18 : 0.06), in: Capsule())
+            .foregroundStyle(warn ? .orange : .secondary)
     }
     private func bytes(_ value: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .memory) }
     private func uptime(_ seconds: TimeInterval) -> String {

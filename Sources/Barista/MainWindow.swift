@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Every page in the main window's sidebar, in order (⌘1 is the first).
 enum MainPage: String, CaseIterable, Identifiable {
-    case dashboard, limits, projects, history
+    case dashboard, limits, spend, projects, history, prompts
     case general, agents, schedule, notifications, battery, updates, about
     var id: String { rawValue }
 
@@ -29,6 +29,8 @@ enum MainPage: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: "Dashboard"
         case .limits: "Limits"
+        case .spend: "Spend"
+        case .prompts: "Prompts"
         case .projects: "Projects"
         case .history: "History"
         case .general: "General"
@@ -44,6 +46,8 @@ enum MainPage: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: "square.grid.2x2.fill"
         case .limits: "gauge.with.dots.needle.67percent"
+        case .spend: "dollarsign.circle.fill"
+        case .prompts: "text.bubble.fill"
         case .projects: "folder.fill"
         case .history: "chart.bar.fill"
         case .general: "gearshape.fill"
@@ -60,6 +64,8 @@ enum MainPage: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: CoffeeTheme.accent
         case .limits: .orange
+        case .spend: .mint
+        case .prompts: .cyan
         case .projects: .blue
         case .history: .teal
         case .general: .gray
@@ -75,7 +81,9 @@ enum MainPage: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .dashboard: "Your timer, what’s keeping your Mac awake, and today at a glance."
-        case .limits: "Plan limits and each agent’s usage."
+        case .limits: "How much of each plan you’ve used, and when it resets."
+        case .spend: "Estimated cost and tokens by agent, day, and model."
+        case .prompts: "What you asked your agents, from their logs on this Mac."
         case .projects: "Time, tokens, and cost per project."
         case .history: "Time per day."
         case .general: "How the menu-bar cup behaves and when Barista opens."
@@ -88,7 +96,7 @@ enum MainPage: String, CaseIterable, Identifiable {
         }
     }
     static let overview: [MainPage] = [.dashboard]
-    static let usage: [MainPage] = [.limits, .projects, .history]
+    static let usage: [MainPage] = [.limits, .spend, .projects, .history, .prompts]
     static let settings: [MainPage] = [.general, .agents, .schedule, .notifications, .battery, .updates, .about]
 }
 
@@ -96,7 +104,8 @@ enum MainPage: String, CaseIterable, Identifiable {
 final class MainNavigation: ObservableObject {
     @Published var page: MainPage = MainPage(rawValue: UserDefaults.standard.string(forKey: "mainPage") ?? "") ?? .dashboard
     /// The sidebar shrunk to icons only.
-    @Published var compact = UserDefaults.standard.bool(forKey: "sidebarCompact") {
+    /// The icon-only sidebar is off for now (no toggle); kept so it can come back.
+    @Published var compact = false {
         didSet { UserDefaults.standard.set(compact, forKey: "sidebarCompact"); onCompactChange?(compact) }
     }
     var onCompactChange: ((Bool) -> Void)?
@@ -146,12 +155,6 @@ struct MainSidebar: View {
                     }
                     Spacer()
                 }
-                Button { withAnimation(.snappy) { navigation.compact.toggle() } } label: {
-                    Image(systemName: "sidebar.left").font(.system(size: 13))
-                }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .help(navigation.compact ? "Show page names" : "Show icons only")
-                .frame(maxWidth: navigation.compact ? .infinity : nil)
             }
             .padding(.horizontal, navigation.compact ? 0 : 14).padding(.top, 2).padding(.bottom, 4)
         }
@@ -160,7 +163,12 @@ struct MainSidebar: View {
     private func rows(_ pages: [MainPage]) -> some View {
         ForEach(pages) { page in
             HStack(spacing: 10) {
-                PageIcon(page: page, size: 22)
+                // Monochrome in the sidebar: color stays in the app logo and the pages.
+                Image(systemName: page.symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .symbolRenderingMode(.monochrome)
+                    .foregroundStyle(navigation.page == page ? Color.primary : Color.secondary)
+                    .frame(width: 20)
                     .overlay(alignment: .topTrailing) {
                         if page == .agents, runtime.agentsNeedingAttention > 0, navigation.compact {
                             Circle().fill(.orange).frame(width: 8, height: 8).offset(x: 3, y: -3)
@@ -193,6 +201,10 @@ struct MainDetailView: View {
         Group {
             if navigation.page == .dashboard {
                 DashboardView(runtime: runtime, session: session)
+            } else if navigation.page == .prompts {
+                if #available(macOS 14.0, *) { PromptsView() } else { Text("Prompts needs macOS 14 or later.").foregroundStyle(.secondary) }
+            } else if navigation.page == .spend {
+                InsightsView(runtime: runtime, mode: .spend, showTab: { navigation.page = MainPage($0) })
             } else {
                 VStack(spacing: 0) {
                 HStack(spacing: 14) {

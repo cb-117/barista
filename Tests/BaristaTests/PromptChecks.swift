@@ -1,0 +1,40 @@
+@testable import BaristaCore
+import Foundation
+
+/// Prompts come from Claude Code's and Codex's logs: yours only, newest first, nothing the agent wrote itself.
+func promptChecks() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("barista-prompts-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let claude = home.appendingPathComponent(".claude/projects/-tmp-alpha")
+    let codex = home.appendingPathComponent(".codex/sessions/2026/12/12")
+    try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: codex, withIntermediateDirectories: true)
+    let claudeLines = [
+        #"{"type":"user","uuid":"u1","timestamp":"2026-12-12T10:00:00.000Z","cwd":"/tmp/alpha","message":{"role":"user","content":"fix the build"}}"#,
+        #"{"type":"user","uuid":"u2","timestamp":"2026-12-12T10:01:00.000Z","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}"#,
+        #"{"type":"user","uuid":"u3","isMeta":true,"timestamp":"2026-12-12T10:02:00.000Z","message":{"role":"user","content":"meta"}}"#,
+        #"{"type":"user","uuid":"u4","timestamp":"2026-12-12T10:03:00.000Z","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
+    ]
+    try Data(claudeLines.joined(separator: "\n").utf8).write(to: claude.appendingPathComponent("s1.jsonl"))
+    let codexLines = [
+        #"{"type":"turn_context","timestamp":"2026-12-12T11:00:00.000Z","payload":{"cwd":"/tmp/beta"}}"#,
+        #"{"type":"response_item","timestamp":"2026-12-12T11:00:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}"#,
+        #"{"type":"response_item","timestamp":"2026-12-12T11:00:02.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"add tests"}]}}"#,
+        #"{"type":"response_item","timestamp":"2026-12-12T11:00:03.000Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
+    ]
+    try Data(codexLines.joined(separator: "\n").utf8).write(to: codex.appendingPathComponent("rollout.jsonl"))
+    let now = ISO8601DateFormatter().date(from: "2026-12-13T00:00:00Z")!
+    let prompts = PromptLog.recent(days: 30, home: home, savedFolder: home, now: now)
+    precondition(prompts.map(\.text) == ["add tests", "fix the build"], "Only your prompts, newest first: \(prompts.map(\.text))")
+    precondition(prompts[0].agent == "codex" && prompts[0].project == "beta", "Codex prompt with its folder")
+    precondition(prompts[1].agent == "claude" && prompts[1].project == "alpha", "Claude prompt with its folder")
+    precondition(PromptLog.recent(days: 1, home: home, savedFolder: home, now: now.addingTimeInterval(86400 * 5)).isEmpty, "Older prompts are left out")
+    PromptLog.save(agent: .grok, text: "plan the release", project: "gamma", folder: home, now: now.addingTimeInterval(-60))
+    let withSaved = PromptLog.recent(days: 30, home: home, savedFolder: home, now: now)
+    precondition(withSaved.first?.agent == "grok" && withSaved.first?.project == "gamma", "Saved hook prompts join the list")
+    let mode = (try? FileManager.default.attributesOfItem(atPath: home.appendingPathComponent("prompts.jsonl").path)[.posixPermissions] as? Int) ?? 0
+    precondition(mode == 0o600, "Only you can read saved prompts")
+    PromptLog.clearSaved(folder: home)
+    precondition(PromptLog.recent(days: 30, home: home, savedFolder: home, now: now).count == 2, "Clearing removes saved prompts only")
+    print("Passed the prompt check: your prompts only, newest first, with folders.")
+}
