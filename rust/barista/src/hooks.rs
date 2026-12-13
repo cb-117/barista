@@ -793,11 +793,15 @@ impl AgentHook {
         let mut input = Vec::new();
         let _ = std::io::stdin().read_to_end(&mut input);
         let event: Option<Value> = serde_json::from_slice(&input).ok();
-        // Grok also runs Claude hooks. Its own hook owns this conversation.
-        if self.agent == HookAgent::Claude
-            && (std::env::var_os("GROK_HOOK_EVENT").is_some() || std::env::var_os("GROK_SESSION_ID").is_some())
-        {
-            return;
+        // Grok invokes Claude hooks too. A nested Claude process can inherit Grok's environment.
+        if self.agent == HookAgent::Claude {
+            let duplicate = match std::env::var("GROK_SESSION_ID").ok().filter(|id| !id.is_empty()) {
+                Some(id) => event.as_ref().and_then(|e| e["session_id"].as_str()) == Some(id.as_str()),
+                None => std::env::var_os("GROK_HOOK_EVENT").is_some_and(|hook| !hook.is_empty()),
+            };
+            if duplicate {
+                return;
+            }
         }
         let name = if self.agent == HookAgent::Copilot {
             self.event_name.as_deref()
