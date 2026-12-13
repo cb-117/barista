@@ -105,7 +105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) { runtime.shutdown() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showPanel(); return true }
+    /// Opening Barista again (Finder, Spotlight, Launchpad, or the Dock icon) opens the full app.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        popover.performClose(nil)
+        mainWindow.show(page: .dashboard)
+        return true
+    }
 
     /// What the status item last showed, so unchanged updates skip rebuilding the image and text.
     private var shownStatus: [String]?

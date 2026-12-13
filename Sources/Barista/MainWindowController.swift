@@ -32,7 +32,7 @@ enum UsageTab: Int, CaseIterable {
 final class MainWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate, NSSharingServicePickerToolbarItemDelegate {
     private let runtime: AppRuntime
     private var window: NSWindow?
-    private var overview: NSHostingView<UsageView>?
+    private var overview: NSHostingView<InsightsView>?
     private var report: ReportWebView?
     private var host: NSHostingView<MainDetailView>?
     let navigation = MainNavigation()
@@ -74,7 +74,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate,
     }
 
     private func build() {
-        let overview = NSHostingView(rootView: UsageView(runtime: runtime, showTab: { [weak self] in self?.navigation.page = MainPage($0) }))
+        let overview = NSHostingView(rootView: InsightsView(runtime: runtime, showTab: { [weak self] in self?.navigation.page = MainPage($0) }))
         let report = ReportWebView(runtime: runtime)
         report.onPeriod = { [weak self] in self?.period = $0 }
         let host = NSHostingView(rootView: MainDetailView(runtime: runtime, session: runtime.session, navigation: navigation))
@@ -147,7 +147,7 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate,
         observation = runtime.$usage.receive(on: RunLoop.main).sink { [weak self] usage in
             if let usage { self?.report?.send(report: usage) }
         }
-        pageObservation = navigation.$page.receive(on: RunLoop.main).sink { [weak self] in self?.select($0) }
+        pageObservation = navigation.$page.sink { [weak self] in self?.select($0) }
     }
 
     /// Shows one page: the native usage view, the report page, or SwiftUI for Dashboard and Settings.

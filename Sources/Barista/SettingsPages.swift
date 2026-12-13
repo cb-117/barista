@@ -31,7 +31,7 @@ struct GeneralPage: View {
                             isOn: $runtime.showCountdown)
         } header: { Text("Menu bar") } footer: {
             FooterText(runtime.clickToToggle
-                 ? "Press and hold the cup (or Option-click) for the panel. Right-click for quick timers. With the global shortcut on, its B version opens the panel."
+                 ? "Press and hold the cup (or Option-click) for the panel. Right-click for quick timers. With the global shortcut on, the same keys with B open the panel and with D open the full app."
                  : "Option-click the cup to turn keeping awake on or off. Right-click it for quick timers.")
         }
         Section("Appearance") {

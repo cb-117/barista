@@ -116,6 +116,15 @@ struct CoffeePopover: View {
             Spacer()
             Circle().fill(session.isActive ? Color.green : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
             Text(session.isActive ? "Awake" : "Resting").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            Button { runtime.onShowDashboard?() } label: {
+                Label("Open", systemImage: "macwindow").labelStyle(.titleAndIcon).font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(accent.opacity(0.14), in: Capsule())
+                    .foregroundStyle(accent)
+            }
+            .buttonStyle(.plain)
+            .help("Open Barista: Dashboard, Limits, Agents, and Settings")
+            .padding(.leading, 6)
         }
         .accessibilityElement(children: .combine)
     }

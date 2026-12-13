@@ -980,11 +980,14 @@ final class AppRuntime: ObservableObject {
     }
 
     private var panelShortcut: GlobalHotKey?
+    private var appShortcut: GlobalHotKey?
     private func configureShortcut() {
         shortcut?.unregister()
         shortcut = nil
         panelShortcut?.unregister()
         panelShortcut = nil
+        appShortcut?.unregister()
+        appShortcut = nil
         guard shortcutEnabled else { return }
         do {
             let shortcut = GlobalHotKey { [weak self] in self?.toggleManual() }
@@ -994,6 +997,10 @@ final class AppRuntime: ObservableObject {
             let panel = GlobalHotKey(key: kVK_ANSI_B, identifier: 2) { [weak self] in self?.onShowPanel?() }
             try panel.register(choice: shortcutChoice)
             self.panelShortcut = panel
+            // And D opens the full app.
+            let full = GlobalHotKey(key: kVK_ANSI_D, identifier: 3) { [weak self] in self?.onShowDashboard?() }
+            try full.register(choice: shortcutChoice)
+            self.appShortcut = full
         } catch { notice = error.localizedDescription }
     }
     private func notify(_ completion: SessionCompletion) {
