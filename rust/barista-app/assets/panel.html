@@ -181,6 +181,16 @@
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
   }
+  .live-tasks { max-height: 160px; overflow-y: auto; scrollbar-gutter: stable; }
+  .live-tasks:focus-visible { outline: 2px solid var(--accent); }
+  @media (prefers-reduced-motion: no-preference) {
+    .switch, .primary, .small-button { transition: background-color 150ms, transform 120ms; }
+    button:active:not(:disabled) { transform: scale(.98); }
+    .live-tasks { scroll-behavior: smooth; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
 </style>
 </head>
 <body>
@@ -409,11 +419,14 @@ function renderMain(root) {
     manual ? timerCard(manual) : null,
     ...(manual ? [] : chips()),
     flashText ? el("div", { class: "note selectable", role: "status", text: flashText }) : null,
-    display,
+    state.prefs.compact ? null : display,
     primary,
-    tasks.length ? el("div", { class: "section-title", text: manual ? "Also keeping your PC awake" : "Keeping your PC awake" }) : null,
-    ...tasks.map(taskCard),
-    weekSparkline(),
+    tasks.length ? el("div", { class: "section-title", text: tasks.length + (tasks.length === 1 ? " active task" : " active tasks") }) : null,
+    state.prefs.compact ? null : tasks.length ? el("div", { class:"live-tasks", role:"region", tabindex:0, "aria-label":"Active tasks" }, ...tasks.map(taskCard)) : null,
+    el("div", {class:"row"},
+      button("text-button", "Dashboard", "usage-report"),
+      button("text-button", state.prefs.compact ? "Expand" : "Compact", "toggle:compact")),
+
     footer);
 }
 
@@ -503,7 +516,7 @@ function renderUsage(root) {
   if (!report) {
     body.push(el("div", { class: "empty", text: state.usageLoading ? "Reading agent logs…" : "No usage yet." }));
   } else if (!state.usageHasActivity) {
-    body.push(el("div", { class: "empty", text: "No Claude Code, Codex, or Cursor activity on this PC yet. Connect an agent in Settings, and its sessions, tokens, and plan limits show up here." }));
+    body.push(el("div", { class: "empty", text: "No usage recorded on this PC yet. Connect an agent in Settings, and its sessions, tokens, and plan limits show up here." }));
   } else {
     const limits = (report.limits || []).filter((limit) => limit.available);
     if (limits.length) {
@@ -553,6 +566,11 @@ function renderSettings(root) {
     el("div", { class: "group-title", text: "General" }),
     el("div", { class: "group" },
       settingRow("Launch at login", null, toggle(p.launchAtLogin, "toggle:login", "Launch at login")),
+      settingRow("Privacy mode", "Hide task and project details", toggle(p.privacy, "toggle:privacy", "Privacy mode")),
+      settingRow("Focus", "Mute routine notifications", toggle(p.focus, "toggle:focus", "Focus")),
+      settingRow("Quiet hours", "22:00 to 07:00", toggle(p.quiet, "toggle:quiet", "Quiet hours")),
+      settingRow("Scheduled awake time", "Monday through Friday", toggle(p.schedule, "toggle:schedule", "Weekday schedule")),
+      p.schedule ? el("div", {class:"row"}, ...[8,9,10].map(h => button("small-button", String(h).padStart(2,"0") + ":00 to " + (h+9) + ":00", "hours:" + h))) : null,
       settingRow("Notify me when sessions end", null, toggle(p.notifications, "toggle:notifications", "Notify me when sessions end")),
       settingRow("Weekly usage summary", "Mondays, with notifications on", toggle(p.weeklySummary, "toggle:weekly-summary", "Weekly usage summary on Mondays")),
       settingRow("Limit alerts", "As a plan limit fills, with notifications on", toggle(p.limitAlerts, "toggle:limit-alerts", "Limit alerts")),
@@ -561,6 +579,19 @@ function renderSettings(root) {
     el("div", { class: "group-title", text: "Agents" }),
     el("div", { class: "group" },
       ...agentRows,
+      ...(state.agents || []).filter(a => a.mcp && a.mcp !== "unsupported").map(a =>
+        settingRow(a.name + " MCP", a.mcp, a.mcp === "connected"
+          ? button("small-button", "Disconnect", "mcp-disconnect:" + a.key)
+          : button("small-button", a.mcp === "stale" ? "Repair" : "Connect", "mcp-connect:" + a.key))),
+      el("div", { class: "group-title", text: "Save prompts locally" }),
+      ...(state.agents || []).map(a => settingRow(a.name, a.status === "connected" ? "New prompts on this PC" : "When connected",
+        toggle(a.savePrompts, "toggle:save-prompts:" + a.key, "Save prompts from " + a.name))),
+      el("div", { class: "group-title", text: "MCP access" }),
+      ...[["system","System health"],["usage","Usage"],["prompts","Prompts"],["sessionControl","Session control"]].map(([key,label]) =>
+        settingRow("MCP · " + label, null, toggle(!!p.permissions?.[key], "policy:" + key, "MCP access to " + label))),
+      settingRow("Follow existing Codex login", "Off uses Barista’s separate profile", toggle(p.follow, "toggle:follow", "Follow Codex login")),
+      p.follow ? null : settingRow("Barista’s ChatGPT profile", null, el("div", {class:"row"},
+        button("small-button", "Sign in", "chatgpt:login"), button("small-button", "Sign out", "chatgpt:logout"))),
       settingRow("Claude app (Cowork)", "Awake while it’s working", toggle(p.watchCowork, "toggle:watch-cowork", "Keep awake while the Claude app works")),
       settingRow("ChatGPT app", "Awake while it’s working", toggle(p.watchChatgpt, "toggle:watch-chatgpt", "Keep awake while the ChatGPT app works")),
       settingRow("Claude plan limits", "From your Claude account, read-only", toggle(p.claudeAccountLimits, "toggle:claude-account", "Show Claude plan limits from your Claude account")),

@@ -5,6 +5,8 @@ against an isolated fake-power service. Uses only the CLI, so it also covers Win
     python3 Tests/portable_smoke.py --bin-dir rust/target/debug
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import mcp_contract
 import json
 import os
 from pathlib import Path
@@ -74,7 +76,8 @@ with tempfile.TemporaryDirectory(prefix='caf-') as temporary:
         assert any(h['id'] == watched and h['reason'] == 'processExited' for h in state['history'])
         print('PASS run and process watching: exit code preserved, own lease released, process exit ends session', flush=True)
 
-        mcp = subprocess.Popen([cli, 'mcp', '--socket', endpoint, '--no-launch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        isolated = mcp_contract.environment(temporary)
+        mcp = subprocess.Popen([cli, 'mcp', '--socket', endpoint, '--no-launch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, env=isolated)
         def rpc(identifier, method, params=None):
             message = {'jsonrpc': '2.0', 'id': identifier, 'method': method}
             if params is not None:
@@ -84,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix='caf-') as temporary:
             assert response['id'] == identifier, response
             return response
         assert rpc(1, 'initialize', {'protocolVersion': '2025-06-18'})['result']['protocolVersion'] == '2025-06-18'
-        assert len(rpc(2, 'tools/list')['result']['tools']) == 7
+        mcp_contract.contract(rpc, cli, endpoint, isolated)
         lease = rpc(3, 'tools/call', {'name': 'barista_acquire', 'arguments': {'title': 'MCP'}})['result']['structuredContent']['session']['id']
         assert not rpc(4, 'tools/call', {'name': 'barista_release', 'arguments': {'id': lease}})['result']['isError']
         print('PASS MCP: handshake, tools, acquire, release', flush=True)
@@ -92,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix='caf-') as temporary:
         def hook(event, agent=None):
             payload = json.dumps({'session_id': 'smoke-1', 'hook_event_name': event, 'cwd': str(Path(temporary) / 'project')})
             extra = ['--agent', agent] if agent else []
-            result = subprocess.run([cli, 'hook', *extra, '--socket', endpoint, '--no-launch'], input=payload, capture_output=True, text=True, timeout=15)
+            result = subprocess.run([cli, 'hook', *extra, '--socket', endpoint, '--no-launch'], input=payload, env=isolated, capture_output=True, text=True, timeout=15)
             assert result.returncode == 0, result
             return result.stdout
         def titled(title):
@@ -116,8 +119,28 @@ with tempfile.TemporaryDirectory(prefix='caf-') as temporary:
                 assert result.stdout.startswith('Connected'), result.stdout
         assert json.loads(settings.read_text()) == {'model': 'x'}
         print('PASS hooks: Claude and Codex turns, installer round trip', flush=True)
+        mcp_contract.hooks(cli, endpoint, invoke, isolated)
         invoke('stop', '--all')
         assert not invoke('status')['state']['awake']
+        for extra in [[], ["--minutes", "-1"], ["--minutes", "10"], ["--minutes", "60", "--display"]]:
+            invoke("timer", *extra, ok=False)
+        assert not invoke("status")["state"]["awake"]
+        def timer(minutes):
+            result = subprocess.run([cli, "timer", "--minutes", str(minutes), "--socket", endpoint, "--no-launch", "--json"],
+                                    text=True, capture_output=True, timeout=15)
+            return json.loads(result.stdout)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = list(pool.map(timer, [15, 60]))
+        assert sum(reply["ok"] for reply in requests) == 1
+        manual = next(reply for reply in requests if reply["ok"])["session"]
+        assert manual["source"] == "manual" and manual.get("expiresAt")
+        assert invoke("status")["state"]["sessions"][0]["id"] == manual["id"]
+        invoke("stop", manual["id"])
+        for minutes in [0, 15, 60, 240]:
+            lease = invoke("timer", "--minutes", str(minutes))["session"]
+            assert lease["source"] == "manual" and bool(lease.get("expiresAt")) == bool(minutes)
+            invoke("stop", lease["id"])
+        print("PASS manual timer: presets, invalid arguments and competing starts", flush=True)
         print('All portable smoke checks passed.', flush=True)
     finally:
         if mcp:

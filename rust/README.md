@@ -1,5 +1,7 @@
 # Barista for Windows and Linux
 
+The tray owns timers, weekday scheduling, hook and MCP registration, notification preferences and privacy. Windows opens its panel and dashboard in WebView2. Linux and the Windows browser fallback use a read-only, temporary loopback dashboard. The browser gets no project paths or session IDs. Closing the browser leaves the tray running. The optional [phone bridge](../relay/README.md) is an interactive Node process with in-memory trust. It is separate from the tray and requires explicit permissions for control. No relay is required for local use.
+
 The Rust build of Barista. It mirrors the Swift app's `BaristaCore` and CLI, so the control protocol, JSON, CLI, MCP server, and agent hooks behave identically on every platform. The Mac app stays the Swift one at the repository root.
 
 ```

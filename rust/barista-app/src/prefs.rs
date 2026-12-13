@@ -6,6 +6,12 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Prefs {
+    pub privacy_mode: bool,
+    pub focus_mode: bool,
+    pub quiet_nights: bool,
+    pub compact_panel: bool,
+    pub follow_codex: bool,
+    pub schedule: crate::automations::Schedule,
     pub keep_display_awake: bool,
     pub battery_threshold: i32,
     pub notifications_enabled: bool,
@@ -21,9 +27,9 @@ pub struct Prefs {
     /// Keep awake while the Claude app (Cowork) or the ChatGPT app is busy.
     pub watch_cowork: bool,
     pub watch_chatgpt: bool,
-    /// Ask Anthropic for the Claude plan's limits with Claude Code's saved login.
+    /// Use limits reported by Claude Code.
     pub claude_account_limits: bool,
-    /// Ask ChatGPT for the ChatGPT plan's limits with Codex's saved login.
+    /// Ask the selected Codex profile for plan limits.
     pub codex_account_limits: bool,
     /// Notifications as a plan's limit windows fill (docs/USAGE.md, "Limit alerts").
     pub limit_alerts: bool,
@@ -42,6 +48,12 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            privacy_mode: false,
+            focus_mode: false,
+            quiet_nights: false,
+            compact_panel: false,
+            follow_codex: false,
+            schedule: Default::default(),
             keep_display_awake: true,
             battery_threshold: 20,
             notifications_enabled: false,
@@ -56,7 +68,7 @@ impl Default for Prefs {
             watch_cowork: true,
             watch_chatgpt: true,
             claude_account_limits: true,
-            codex_account_limits: true,
+            codex_account_limits: false,
             limit_alerts: true,
             limit_alert_state: Default::default(),
             weekly_summary: true,

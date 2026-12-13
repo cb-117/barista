@@ -68,4 +68,14 @@ fn main() {
         "ReportTemplate.swift's page must hold /*BARISTA_REPORT_DATA*/null exactly once"
     );
     fs::write(Path::new(&out).join("report-template.html"), html).unwrap();
+
+    // Keep MCP discovery and validation identical to the Swift CLI.
+    let catalog = Path::new(&manifest).join("../../Sources/BaristaCLI/MCPCatalog.swift");
+    println!("cargo:rerun-if-changed={}", catalog.display());
+    let text = fs::read_to_string(catalog).expect("Missing MCP catalog");
+    let body = text
+        .split_once("#\"\"\"")
+        .and_then(|(_, rest)| rest.split_once("\"\"\"#"))
+        .expect("Missing MCP JSON");
+    fs::write(Path::new(&out).join("mcp.json"), body.0.trim()).unwrap();
 }
