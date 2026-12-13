@@ -2,7 +2,7 @@ import BaristaShared
 import Foundation
 
 extension WidgetSnapshot {
-    public static func make(sessions: [CoffeeLease], limits: [PlanLimits], now: Date) -> WidgetSnapshot {
+    public static func make(sessions: [CoffeeLease], limits: [PlanLimits], today: PeriodUsage? = nil, now: Date) -> WidgetSnapshot {
         let manual = sessions.first { $0.source == .manual }
         let tasks = sessions.filter { $0.source != .manual }.map { lease in
             Task(id: lease.id, title: lease.title,
@@ -17,6 +17,7 @@ extension WidgetSnapshot {
         }
         return WidgetSnapshot(generatedAt: now, awake: !sessions.isEmpty,
                               timer: manual.map { Timer(endsAt: $0.expiresAt, indefinite: $0.expiresAt == nil) },
-                              tasks: tasks, limits: limitRows)
+                              tasks: tasks, limits: limitRows,
+                              today: today.map { Today(tokens: $0.totalTokens, cost: $0.estimatedCost, activeSeconds: $0.activeSeconds) })
     }
 }

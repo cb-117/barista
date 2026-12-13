@@ -54,6 +54,7 @@ extension WidgetSnapshot {
                               tasks: [Task(id: "a", title: "Claude Code", kind: .agent, endsAt: nil, progress: nil),
                                       Task(id: "c", title: "make test", kind: .command, endsAt: nil, progress: 0.6)],
                               limits: [Limit(agent: "claude", name: "Claude", label: "5-hour", usedPercent: 42, resetsAt: now.addingTimeInterval(7200), pace: "ok"),
-                                       Limit(agent: "claude", name: "Claude", label: "Weekly", usedPercent: 71, resetsAt: now.addingTimeInterval(3 * 86400), pace: "over")])
+                                       Limit(agent: "claude", name: "Claude", label: "Weekly", usedPercent: 71, resetsAt: now.addingTimeInterval(3 * 86400), pace: "over")],
+                              today: Today(tokens: 480_000_000, cost: 140, activeSeconds: 7500))
     }()
 }

@@ -38,6 +38,14 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         }
     }
 
+    /// Today's work across agents, for the widgets' stats.
+    public struct Today: Codable, Sendable, Equatable {
+        public let tokens: Int
+        public let cost: Double
+        public let activeSeconds: Int
+        public init(tokens: Int, cost: Double, activeSeconds: Int) { self.tokens = tokens; self.cost = cost; self.activeSeconds = activeSeconds }
+    }
+
     public let generatedAt: Date
     public let awake: Bool
     /// Your own timer (the panel's Keep awake), if one is running.
@@ -46,16 +54,18 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     public let tasks: [Task]
     /// Plan limits that have data, at most two windows per plan.
     public let limits: [Limit]
+    /// nil until usage has been read (and in snapshots written by older versions).
+    public var today: Today? = nil
 
     public static let fileName = "widget.json"
 
-    public init(generatedAt: Date, awake: Bool, timer: Timer?, tasks: [Task], limits: [Limit]) {
-        self.generatedAt = generatedAt; self.awake = awake; self.timer = timer; self.tasks = tasks; self.limits = limits
+    public init(generatedAt: Date, awake: Bool, timer: Timer?, tasks: [Task], limits: [Limit], today: Today? = nil) {
+        self.generatedAt = generatedAt; self.awake = awake; self.timer = timer; self.tasks = tasks; self.limits = limits; self.today = today
     }
 
     /// Equal apart from when it was made.
     public func sameContent(as other: WidgetSnapshot) -> Bool {
-        awake == other.awake && timer == other.timer && tasks == other.tasks && limits == other.limits
+        awake == other.awake && timer == other.timer && tasks == other.tasks && limits == other.limits && today == other.today
     }
 }
 

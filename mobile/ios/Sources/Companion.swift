@@ -43,7 +43,8 @@ actor DemoTransport: CompanionTransport {
                     .init(id: "c", title: "make test", kind: .command, endsAt: nil, progress: 0.64)],
             limits: [.init(agent: "claude", name: "Claude", label: "5-hour", usedPercent: 42, resetsAt: now.addingTimeInterval(7200), pace: "ok"),
                      .init(agent: "claude", name: "Claude", label: "Weekly", usedPercent: 71, resetsAt: now.addingTimeInterval(3 * 86400), pace: "over"),
-                     .init(agent: "codex", name: "ChatGPT", label: "Weekly", usedPercent: 8, resetsAt: now.addingTimeInterval(6 * 86400), pace: "ok")])
+                     .init(agent: "codex", name: "ChatGPT", label: "Weekly", usedPercent: 8, resetsAt: now.addingTimeInterval(6 * 86400), pace: "ok")],
+            today: .init(tokens: 481_000_000, cost: 147, activeSeconds: 8220))
         let pc = WidgetSnapshot(generatedAt: now, awake: false, timer: nil, tasks: [], limits: [])
         return [Computer(id: "mac", name: "Studio Mac", kind: .mac, snapshot: mac, lastSeen: now),
                 Computer(id: "pc", name: "Build PC", kind: .windows, snapshot: pc, lastSeen: now.addingTimeInterval(-30))]

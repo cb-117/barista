@@ -46,5 +46,10 @@ func widgetSnapshotChecks() throws {
     let changed = try store.save(resting)
     precondition(changed, "A change writes")
     precondition(store.load()?.awake == false, "Reads the change")
+    let old = #"{"awake":true,"generatedAt":"2026-12-12T00:00:00Z","limits":[],"tasks":[]}"#
+    precondition((try? CoffeeJSON.decoder().decode(WidgetSnapshot.self, from: Data(old.utf8)))?.today == nil, "Older snapshots still read")
+    let withToday = WidgetSnapshot(generatedAt: now, awake: false, timer: nil, tasks: [], limits: [], today: .init(tokens: 5, cost: 1.5, activeSeconds: 60))
+    let savedToday = try store.save(withToday)
+    precondition(savedToday && store.load()?.today?.cost == 1.5, "Today's stats round-trip and count as a change")
     print("Passed the widget snapshot check: timer, tasks, limits, and writing only on change.")
 }

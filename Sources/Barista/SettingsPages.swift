@@ -90,6 +90,12 @@ struct AgentsPage: View {
             FooterText("Barista adds small hooks to each agent’s settings. Your Mac stays awake while the agent works and can sleep once it’s done. Everything stays on this Mac.")
         }
         Section {
+            AccountCard(runtime: runtime, plan: .claude)
+            AccountCard(runtime: runtime, plan: .codex)
+        } header: { Text("Accounts") } footer: {
+            FooterText("Your plan’s limits, read every few minutes with the sign-in Claude Code or Codex already saved on this Mac. Read-only: Barista never changes, stores, or shares a login.")
+        }
+        Section {
             ForEach(WatchedApp.all.filter(\.isInstalled), id: \.id) { app in
                 DescribedToggle(title: app == .cowork ? "Claude app (Cowork)" : "ChatGPT app",
                                 detail: app == .cowork
@@ -173,19 +179,11 @@ private struct AgentCard: View {
                         .buttonStyle(.link).font(.caption)
                 }
             }
-            if agent == .claude, status != .notFound {
-                Toggle("Show Claude plan limits", isOn: $runtime.claudeAccountLimits)
-                    .help("Uses Claude Code’s saved login, read-only, to ask Anthropic for your limits every few minutes. Barista never changes, stores, or shares the login.")
-            }
-            if agent == .codex, status != .notFound {
-                Toggle("Show ChatGPT plan limits", isOn: $runtime.codexAccountLimits)
-                    .help("Uses Codex’s saved login, read-only, to ask ChatGPT for your limits every few minutes. Barista never changes, stores, or shares the login.")
-            }
         }
         .padding(.vertical, 4)
     }
 
-    private var name: String { agent == .codex ? "ChatGPT Codex" : agent.displayName }
+    private var name: String { agent.displayName }
     private var symbol: String {
         switch agent {
         case .claude: "asterisk"
@@ -461,5 +459,38 @@ struct FooterText: View {
     var body: some View {
         Text(text).font(.caption).foregroundStyle(.secondary)
             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A signed-in plan: Claude (through Claude Code's login) or ChatGPT (through Codex's login).
+private struct AccountCard: View {
+    @ObservedObject var runtime: AppRuntime
+    let plan: UsageAgent
+
+    var body: some View {
+        let limits = runtime.usage?.limits.first { $0.agent == plan }
+        let on = plan == .claude ? runtime.claudeAccountLimits : runtime.codexAccountLimits
+        HStack(spacing: 10) {
+            VendorLogo(vendor: VendorLogo.vendor(plan), fallback: plan == .claude ? "asterisk" : "bubble.left.and.text.bubble.right", size: 20)
+                .frame(width: 32, height: 32)
+                .background(.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(.primary.opacity(0.1)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(plan == .claude ? "Claude" : "ChatGPT").font(.headline)
+                Text(detail(limits, on: on)).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle("", isOn: plan == .claude ? $runtime.claudeAccountLimits : $runtime.codexAccountLimits).labelsHidden()
+        }
+        .padding(.vertical, 4)
+    }
+    private func detail(_ limits: PlanLimits?, on: Bool) -> String {
+        guard on else { return "Off. Turn on to see this plan’s limits." }
+        guard let limits, let observed = limits.observedAt else {
+            return plan == .claude ? "Signs in with Claude Code’s saved login. Run Claude Code once if this stays empty."
+                                   : "Signs in with Codex’s saved login. Run Codex once if this stays empty."
+        }
+        let planName = limits.plan.map { " · \($0)" } ?? ""
+        return "Signed in\(planName) · updated \(observed.formatted(.relative(presentation: .named)))"
     }
 }

@@ -117,6 +117,24 @@ private struct LimitRow: View {
     }
 }
 
+/// Today's tokens, estimated cost, and active time.
+private struct TodayStats: View {
+    let today: WidgetSnapshot.Today
+    var body: some View {
+        HStack(spacing: 12) {
+            stat(today.tokens.formatted(.number.notation(.compactName)), "tokens")
+            stat(today.cost.formatted(.currency(code: "USD").precision(.fractionLength(0))), "est. cost")
+            stat(Duration.seconds(today.activeSeconds).formatted(.units(allowed: [.hours, .minutes], width: .narrow, maximumUnitCount: 1)), "active")
+        }
+    }
+    private func stat(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(value).font(.system(.callout, design: .rounded).weight(.semibold)).monospacedDigit().minimumScaleFactor(0.7).lineLimit(1)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
 // MARK: Families
 
 private struct SmallView: View {
@@ -144,13 +162,19 @@ private struct MediumView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Keeping awake").font(.caption2).foregroundStyle(.secondary).textCase(.uppercase)
-                if snapshot.tasks.isEmpty {
-                    Text("No tasks").font(.caption).foregroundStyle(.secondary)
+                if snapshot.limits.isEmpty {
+                    Text("Keeping awake").font(.caption2).foregroundStyle(.secondary).textCase(.uppercase)
+                    if snapshot.tasks.isEmpty {
+                        Text("No tasks").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(snapshot.tasks.prefix(3)) { TaskRow(task: $0) }
+                    }
                 } else {
-                    ForEach(snapshot.tasks.prefix(3)) { TaskRow(task: $0) }
+                    Text("Limits").font(.caption2).foregroundStyle(.secondary).textCase(.uppercase)
+                    ForEach(snapshot.limits.prefix(2)) { LimitRow(limit: $0) }
                 }
                 Spacer(minLength: 0)
+                if let today = snapshot.today { TodayStats(today: today) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -173,6 +197,11 @@ private struct LargeView: View {
                 Text("No tasks").font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(snapshot.tasks.prefix(4)) { TaskRow(task: $0) }
+            }
+            if let today = snapshot.today {
+                Divider()
+                Text("Today").font(.caption2).foregroundStyle(.secondary).textCase(.uppercase)
+                TodayStats(today: today)
             }
             if !snapshot.limits.isEmpty {
                 Divider()

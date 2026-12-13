@@ -47,7 +47,8 @@ extension WidgetSnapshot {
     static var sample: WidgetSnapshot {
         WidgetSnapshot(generatedAt: .now, awake: true, timer: .init(endsAt: .now.addingTimeInterval(47 * 60), indefinite: false),
                        tasks: [.init(id: "a", title: "Claude Code", kind: .agent, endsAt: nil, progress: nil)],
-                       limits: [.init(agent: "claude", name: "Claude", label: "Weekly", usedPercent: 71, resetsAt: .now.addingTimeInterval(86400 * 2), pace: "over")])
+                       limits: [.init(agent: "claude", name: "Claude", label: "Weekly", usedPercent: 71, resetsAt: .now.addingTimeInterval(86400 * 2), pace: "over")],
+                       today: .init(tokens: 480_000_000, cost: 140, activeSeconds: 7500))
     }
 }
 
@@ -94,6 +95,10 @@ struct ComputerWidgetView: View {
                         }
                     }
                     if snapshot.limits.isEmpty { Text("No limits yet").font(.caption).foregroundStyle(.secondary) }
+                    if let today = snapshot.today {
+                        Text("Today \(today.tokens.formatted(.number.notation(.compactName))) tokens · \(today.cost.formatted(.currency(code: "USD").precision(.fractionLength(0))))")
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                    }
                 }
             }
         default:

@@ -567,7 +567,8 @@ final class AppRuntime: ObservableObject {
     /// Writes what the widgets show and asks them to redraw, only when it changed.
     func publishWidgetSnapshot() {
         guard let widgetStore else { return }
-        let snapshot = WidgetSnapshot.make(sessions: session.sessions, limits: usage?.limits ?? [], now: Date())
+        let snapshot = WidgetSnapshot.make(sessions: session.sessions, limits: usage?.limits ?? [],
+                                           today: usage?.periods.first { $0.period == .today }, now: Date())
         if (try? widgetStore.save(snapshot)) == true { WidgetCenter.shared.reloadAllTimelines() }
     }
     /// Re-reads agent logs in the background (skipped if a refresh ran in the last minute, unless forced).
