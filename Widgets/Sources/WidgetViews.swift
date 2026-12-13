@@ -22,7 +22,7 @@ struct BaristaWidgetView: View {
                 Image(systemName: "cup.and.saucer").font(.title).foregroundStyle(coffee)
                 Text("Open Barista to start").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
-            .widgetURL(URL(string: "barista://panel"))
+            .widgetURL(BaristaLink.panel.url)
         }
     }
 }
@@ -128,7 +128,7 @@ private struct SmallView: View {
             TimerText(snapshot: snapshot)
             ActionButton(snapshot: snapshot).font(.caption).buttonStyle(.borderedProminent)
         }
-        .widgetURL(URL(string: "barista://panel"))
+        .widgetURL(BaristaLink.panel.url)
     }
 }
 
@@ -154,7 +154,7 @@ private struct MediumView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .widgetURL(URL(string: "barista://panel"))
+        .widgetURL(BaristaLink.panel.url)
     }
 }
 
@@ -176,14 +176,14 @@ private struct LargeView: View {
             }
             if !snapshot.limits.isEmpty {
                 Divider()
-                Link(destination: URL(string: "barista://usage")!) {
+                Link(destination: BaristaLink.usage.url) {
                     Text("Limits").font(.caption2).foregroundStyle(.secondary).textCase(.uppercase)
                 }
                 ForEach(snapshot.limits.prefix(4)) { LimitRow(limit: $0) }
             }
             Spacer(minLength: 0)
         }
-        .widgetURL(URL(string: "barista://panel"))
+        .widgetURL(BaristaLink.panel.url)
     }
 }
 
@@ -197,7 +197,7 @@ struct KeepAwakeIntent: AppIntent {
     init() { minutes = 60 }
     init(minutes: Int) { self.minutes = minutes }
     func perform() async throws -> some IntentResult {
-        await openBarista("barista://start?minutes=\(minutes)")
+        await openBarista(.start(seconds: TimeInterval(minutes * 60)))
         return .result()
     }
 }
@@ -206,14 +206,14 @@ struct StopTimerIntent: AppIntent {
     static let title: LocalizedStringResource = "Stop Keeping Awake"
     static let openAppWhenRun = false
     func perform() async throws -> some IntentResult {
-        await openBarista("barista://stop")
+        await openBarista(.stop)
         return .result()
     }
 }
 
 @MainActor
-private func openBarista(_ link: String) {
-    guard let url = URL(string: link) else { return }
+func openBarista(_ link: BaristaLink) {
+    let url = link.url
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = false
     NSWorkspace.shared.open(url, configuration: configuration)

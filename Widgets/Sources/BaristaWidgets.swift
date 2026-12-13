@@ -5,7 +5,10 @@ import WidgetKit
 
 @main
 struct BaristaWidgetBundle: WidgetBundle {
-    var body: some Widget { BaristaWidget() }
+    var body: some Widget {
+        BaristaWidget()
+        if #available(macOS 26.0, *) { KeepAwakeControl() }
+    }
 }
 
 struct BaristaWidget: Widget {
