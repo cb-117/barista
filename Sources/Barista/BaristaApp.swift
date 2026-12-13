@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.item = item
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked)
-        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item.button?.sendAction(on: [.leftMouseDown, .leftMouseUp, .rightMouseUp])
         let controller = NSHostingController(rootView: CoffeePopover(runtime: runtime))
         controller.sizingOptions = [.preferredContentSize]
         popover.contentViewController = controller
@@ -183,21 +183,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer, forMode: .common)
         cupTimer = timer
     }
+    /// Pending press-and-hold: fires after `holdDelay` unless the button comes back up first.
+    private var holdTimer: Timer?
+    private var holdFired = false
+    private static let holdDelay: TimeInterval = 0.35
+
+    /// Click: one-click mode toggles keeping awake, otherwise opens the panel. Press and hold, or
+    /// Option-click: the other one. Right-click or Control-click: quick timers.
     @objc private func statusItemClicked() {
-        let event = NSApp.currentEvent
-        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true { showQuickMenu(); return }
-        let option = event?.modifierFlags.contains(.option) == true
-        // In one-click mode a plain click toggles and Option-click opens the panel; otherwise the reverse.
-        if option != runtime.clickToToggle {
-            if runtime.clickToToggle {
-                popover.performClose(nil)
-                // Couldn't start (battery protection, say): open the panel so the reason shows.
-                if !runtime.quickToggle() { showPanel() }
-            } else { runtime.toggleManual() }
+        guard let event = NSApp.currentEvent else { return }
+        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            if event.type != .leftMouseDown { showQuickMenu() }
             return
         }
-        if popover.isShown { popover.performClose(nil) }
-        else { showPanel() }
+        switch event.type {
+        case .leftMouseDown:
+            holdFired = false
+            holdTimer?.invalidate()
+            let timer = Timer(timeInterval: Self.holdDelay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.holdFired = true
+                    self.runAlternate()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            holdTimer = timer
+        case .leftMouseUp:
+            holdTimer?.invalidate()
+            holdTimer = nil
+            if holdFired { return }
+            if event.modifierFlags.contains(.option) { runAlternate() } else { runPrimary() }
+        default:
+            break
+        }
+    }
+    private func runPrimary() {
+        if runtime.clickToToggle {
+            popover.performClose(nil)
+            // Couldn't start (battery protection, say): open the panel so the reason shows.
+            if !runtime.quickToggle() { showPanel() }
+        } else {
+            togglePanel()
+        }
+    }
+    private func runAlternate() {
+        if runtime.clickToToggle { togglePanel() } else { runtime.toggleManual() }
+    }
+    private func togglePanel() {
+        if popover.isShown { popover.performClose(nil) } else { showPanel() }
     }
     /// The right-click menu: what's keeping the Mac awake, one-click timers, then windows.
     /// Each item says what it does; headers and symbols group them like system menus.

@@ -95,9 +95,16 @@ final class MainWindowController: NSObject, NSToolbarDelegate, NSWindowDelegate,
 
         let split = NSSplitViewController()
         let sidebar = NSSplitViewItem(sidebarWithViewController: NSHostingController(rootView: MainSidebar(runtime: runtime, navigation: navigation)))
-        sidebar.minimumThickness = 200
-        sidebar.maximumThickness = 260
+        let compactWidth: CGFloat = 64, fullWidth: CGFloat = 210
         sidebar.canCollapse = false
+        func applyWidth(_ compact: Bool) {
+            sidebar.minimumThickness = compact ? compactWidth : fullWidth
+            sidebar.maximumThickness = compact ? compactWidth : fullWidth
+        }
+        applyWidth(navigation.compact)
+        navigation.onCompactChange = { compact in
+            NSAnimationContext.runAnimationGroup { _ in applyWidth(compact) }
+        }
         let detail = NSViewController()
         detail.view = container
         split.addSplitViewItem(sidebar)

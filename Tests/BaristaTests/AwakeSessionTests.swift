@@ -323,6 +323,7 @@ struct SessionChecks {
         scheduleChecks()
         try widgetSnapshotChecks()
         linkChecks()
+        metricsChecks()
         if CommandLine.arguments.contains("--power") {
             try checkNativePowerAssertions()
         }

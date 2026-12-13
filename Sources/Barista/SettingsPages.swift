@@ -31,8 +31,16 @@ struct GeneralPage: View {
                             isOn: $runtime.showCountdown)
         } header: { Text("Menu bar") } footer: {
             FooterText(runtime.clickToToggle
-                 ? "Option-click the cup for the panel. Right-click it for quick timers."
+                 ? "Press and hold the cup (or Option-click) for the panel. Right-click for quick timers. With the global shortcut on, its B version opens the panel."
                  : "Option-click the cup to turn keeping awake on or off. Right-click it for quick timers.")
+        }
+        Section("Appearance") {
+            Picker("Appearance", selection: $runtime.appearance) {
+                Label("System", systemImage: "circle.lefthalf.filled").tag("system")
+                Label("Light", systemImage: "sun.max").tag("light")
+                Label("Dark", systemImage: "moon").tag("dark")
+            }
+            .pickerStyle(.segmented)
         }
         Section("Keyboard") {
             Toggle("Global shortcut", isOn: $runtime.shortcutEnabled)
@@ -238,6 +246,19 @@ struct SchedulePage: View {
             Toggle("Keep awake on a schedule", isOn: $runtime.schedule.enabled)
         } footer: {
             FooterText("Uses this Mac’s clock and time zone. A schedule doesn’t wake a sleeping Mac, and closing the lid still sleeps it.")
+        }
+        Section("Quick start") {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                ForEach(ScheduleRule.presets, id: \.name) { preset in
+                    Button {
+                        runtime.schedule.rules = preset.rules.map { ScheduleRule(days: $0.days, start: $0.start, end: $0.end) }
+                        runtime.schedule.enabled = true
+                    } label: {
+                        Text(preset.name).frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                }
+            }
         }
         if runtime.schedule.enabled {
             Section {

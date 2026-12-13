@@ -28,13 +28,13 @@ enum MainPage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .dashboard: "Dashboard"
-        case .limits: "Limits & Agents"
+        case .limits: "Limits"
         case .projects: "Projects"
         case .history: "History"
         case .general: "General"
-        case .agents: "Connections"
+        case .agents: "Agents"
         case .schedule: "Schedule"
-        case .notifications: "Notifications"
+        case .notifications: "Alerts"
         case .battery: "Battery"
         case .updates: "Updates"
         case .about: "About"
@@ -95,6 +95,11 @@ enum MainPage: String, CaseIterable, Identifiable {
 @MainActor
 final class MainNavigation: ObservableObject {
     @Published var page: MainPage = MainPage(rawValue: UserDefaults.standard.string(forKey: "mainPage") ?? "") ?? .dashboard
+    /// The sidebar shrunk to icons only.
+    @Published var compact = UserDefaults.standard.bool(forKey: "sidebarCompact") {
+        didSet { UserDefaults.standard.set(compact, forKey: "sidebarCompact"); onCompactChange?(compact) }
+    }
+    var onCompactChange: ((Bool) -> Void)?
 }
 
 /// The colored rounded tile with a white symbol, used in the sidebar and page headers.
@@ -124,20 +129,31 @@ struct MainSidebar: View {
             navigation.page = page
         })) {
             Section { rows(MainPage.overview) }
-            Section("Usage") { rows(MainPage.usage) }
-            Section("Settings") { rows(MainPage.settings) }
+            Section(navigation.compact ? "" : "Usage") { rows(MainPage.usage) }
+            Section(navigation.compact ? "" : "Settings") { rows(MainPage.settings) }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .top) {
             HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 28, height: 28)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Barista").font(.headline)
-                    Text(runtime.session.isActive ? "Awake" : "Resting").font(.caption).foregroundStyle(.secondary)
+                if !navigation.compact {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 26, height: 26)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Barista").font(.headline)
+                        HStack(spacing: 4) {
+                            Circle().fill(runtime.session.isActive ? Color.green : Color.secondary.opacity(0.5)).frame(width: 6, height: 6)
+                            Text(runtime.session.isActive ? "Awake" : "Resting").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
                 }
-                Spacer()
+                Button { withAnimation(.snappy) { navigation.compact.toggle() } } label: {
+                    Image(systemName: "sidebar.left").font(.system(size: 13))
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help(navigation.compact ? "Show page names" : "Show icons only")
+                .frame(maxWidth: navigation.compact ? .infinity : nil)
             }
-            .padding(.horizontal, 16).padding(.top, 34).padding(.bottom, 6)
+            .padding(.horizontal, navigation.compact ? 0 : 14).padding(.top, 36).padding(.bottom, 6)
         }
     }
 
@@ -145,14 +161,23 @@ struct MainSidebar: View {
         ForEach(pages) { page in
             HStack(spacing: 10) {
                 PageIcon(page: page, size: 22)
-                Text(page.title)
-                Spacer(minLength: 0)
-                if page == .agents, runtime.agentsNeedingAttention > 0 {
-                    Text("\(runtime.agentsNeedingAttention)").font(.caption2.weight(.bold)).foregroundStyle(.white)
-                        .padding(.horizontal, 6).padding(.vertical, 1).background(.orange, in: Capsule())
+                    .overlay(alignment: .topTrailing) {
+                        if page == .agents, runtime.agentsNeedingAttention > 0, navigation.compact {
+                            Circle().fill(.orange).frame(width: 8, height: 8).offset(x: 3, y: -3)
+                        }
+                    }
+                if !navigation.compact {
+                    Text(page.title)
+                    Spacer(minLength: 0)
+                    if page == .agents, runtime.agentsNeedingAttention > 0 {
+                        Text("\(runtime.agentsNeedingAttention)").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 1).background(.orange, in: Capsule())
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: navigation.compact ? .center : .leading)
             .padding(.vertical, 2)
+            .help(page.title)
             .tag(page)
         }
     }

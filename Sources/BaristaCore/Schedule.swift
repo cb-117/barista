@@ -21,6 +21,15 @@ public struct ScheduleRule: Codable, Identifiable, Sendable, Equatable, Hashable
     /// Monday to Friday, 8:00 AM to 5:00 PM.
     public static let workweek = ScheduleRule(days: [2, 3, 4, 5, 6], start: 8 * 60, end: 17 * 60)
 
+    /// One-click starting points in Settings → Schedule. Days are 1 (Sunday) to 7 (Saturday).
+    public static let presets: [(name: String, rules: [ScheduleRule])] = [
+        ("Workdays 8–5", [.workweek]),
+        ("Every day 9–6", [ScheduleRule(days: Set(1...7), start: 9 * 60, end: 18 * 60)]),
+        ("Overnight 10 PM–6 AM", [ScheduleRule(days: Set(1...7), start: 22 * 60, end: 6 * 60)]),
+        ("Weekends 10–4", [ScheduleRule(days: [1, 7], start: 10 * 60, end: 16 * 60)]),
+        ("Always on", [ScheduleRule(days: Set(1...7), start: 0, end: 0)]),
+    ]
+
     public var crossesMidnight: Bool { end <= start }
 
     /// The windows this rule opens on each day from `from` through `through` (both start-of-day dates).

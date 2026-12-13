@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import BaristaCore
 import Combine
 import ServiceManagement
@@ -34,6 +35,37 @@ final class AppRuntime: ObservableObject {
     @Published private(set) var notificationsEnabled = false
     @Published var showCountdown: Bool { didSet { defaults.set(showCountdown, forKey: "showCountdown"); onAppearanceChange?() } }
     /// Left-clicking the menu-bar cup turns keeping awake on and off instead of opening the panel.
+    /// CPU, memory, disk, and battery, sampled every 3 seconds while the panel or main window is open.
+    @Published private(set) var metrics: SystemMetrics?
+    private let monitor = SystemMonitor()
+    private var metricsTimer: Timer?
+    private var metricsViewers = 0
+    func watchMetrics(_ on: Bool) {
+        metricsViewers = max(0, metricsViewers + (on ? 1 : -1))
+        if metricsViewers > 0, metricsTimer == nil {
+            metrics = monitor.sample()
+            let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
+                Task { @MainActor in guard let self else { return }; self.metrics = self.monitor.sample() }
+            }
+            timer.tolerance = 0.5
+            RunLoop.main.add(timer, forMode: .common)
+            metricsTimer = timer
+        } else if metricsViewers == 0 {
+            metricsTimer?.invalidate()
+            metricsTimer = nil
+        }
+    }
+    /// "system", "light", or "dark": the panel and the main window.
+    @Published var appearance: String = UserDefaults.standard.string(forKey: "appearance") ?? "system" {
+        didSet { defaults.set(appearance, forKey: "appearance"); applyAppearance() }
+    }
+    func applyAppearance() {
+        NSApp.appearance = switch appearance {
+        case "light": NSAppearance(named: .aqua)
+        case "dark": NSAppearance(named: .darkAqua)
+        default: nil
+        }
+    }
     @Published var clickToToggle: Bool { didSet { defaults.set(clickToToggle, forKey: "clickToToggle"); onAppearanceChange?() } }
     @Published var shortcutEnabled: Bool { didSet { defaults.set(shortcutEnabled, forKey: "shortcutEnabled"); configureShortcut() } }
     @Published var shortcutChoice: String { didSet { defaults.set(shortcutChoice, forKey: "shortcutChoice"); configureShortcut() } }
@@ -186,7 +218,7 @@ final class AppRuntime: ObservableObject {
         let defaults = UserDefaults.standard
         session = AwakeSession(defaults: defaults)
         showCountdown = defaults.object(forKey: "showCountdown") as? Bool ?? false
-        clickToToggle = defaults.bool(forKey: "clickToToggle")
+        clickToToggle = defaults.object(forKey: "clickToToggle") as? Bool ?? true
         shortcutEnabled = defaults.object(forKey: "shortcutEnabled") as? Bool ?? true
         shortcutChoice = defaults.string(forKey: "shortcutChoice") ?? "controlOptionCommand"
         agentAccess = defaults.object(forKey: "agentAccess") as? Bool ?? true
@@ -280,6 +312,7 @@ final class AppRuntime: ObservableObject {
         UNUserNotificationCenter.current().setNotificationCategories(NotificationDelegate.categories)
         enableLaunchAtLoginOnFirstInstall()
         repairMovedAgents()
+        applyAppearance()
         configureShortcut()
         configureAgentAccess()
         refreshAgentStatus()
@@ -944,14 +977,21 @@ final class AppRuntime: ObservableObject {
         }
     }
 
+    private var panelShortcut: GlobalHotKey?
     private func configureShortcut() {
         shortcut?.unregister()
         shortcut = nil
+        panelShortcut?.unregister()
+        panelShortcut = nil
         guard shortcutEnabled else { return }
         do {
             let shortcut = GlobalHotKey { [weak self] in self?.toggleManual() }
             try shortcut.register(choice: shortcutChoice)
             self.shortcut = shortcut
+            // Same modifiers with B opens the panel.
+            let panel = GlobalHotKey(key: kVK_ANSI_B, identifier: 2) { [weak self] in self?.onShowPanel?() }
+            try panel.register(choice: shortcutChoice)
+            self.panelShortcut = panel
         } catch { notice = error.localizedDescription }
     }
     private func notify(_ completion: SessionCompletion) {
