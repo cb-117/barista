@@ -17,7 +17,7 @@ struct Options {
             arguments = Array(arguments[..<separator])
         }
         let booleanFlags: Set<String> = ["--json", "--display", "--all", "--no-launch", "--no-open"]
-        let valueFlags: Set<String> = ["--socket", "--name", "--minutes", "--seconds", "--ttl", "--max-awake", "--pid", "--progress", "--message", "--settings", "--agent", "--period", "--chain", "--output"]
+        let valueFlags: Set<String> = ["--socket", "--name", "--minutes", "--seconds", "--ttl", "--max-awake", "--pid", "--progress", "--message", "--settings", "--agent", "--event", "--period", "--chain", "--output"]
         var index = 0
         while index < arguments.count {
             let token = arguments[index]
@@ -230,7 +230,8 @@ struct CoffeeCLI {
                 try? options.validate()
                 AgentHook(socketPath: options.values["--socket"] ?? ControlEndpoint.path,
                           noLaunch: options.flags.contains("--no-launch"),
-                          agent: options.values["--agent"].flatMap(HookAgent.init(rawValue:)) ?? .claude).run()
+                          agent: options.values["--agent"].flatMap(HookAgent.init(rawValue:)) ?? .claude,
+                          eventName: options.values["--event"]).run()
                 exit(0)
             }
             if options.command == "setup" {
@@ -239,7 +240,7 @@ struct CoffeeCLI {
                 let cli = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
                 let agents: [HookAgent]
                 if let name = options.values["--agent"] {
-                    guard let agent = HookAgent(rawValue: name) else { throw CoffeeError.message("--agent must be claude, codex, or cursor.") }
+                    guard let agent = HookAgent(rawValue: name) else { throw CoffeeError.message("--agent must be claude, codex, cursor, copilot, or grok.") }
                     agents = [agent]
                 } else {
                     agents = HookAgent.allCases.filter(\.isInstalled)
@@ -263,7 +264,7 @@ struct CoffeeCLI {
             if options.command == "hooks" {
                 try options.validate(values: ["--settings", "--agent"], positionalCount: 1)
                 guard let agent = HookAgent(rawValue: options.values["--agent"] ?? "claude") else {
-                    throw CoffeeError.message("--agent must be claude, codex, or cursor.")
+                    throw CoffeeError.message("--agent must be claude, codex, cursor, copilot, or grok.")
                 }
                 let url = options.values["--settings"].map { URL(fileURLWithPath: $0) } ?? agent.defaultSettingsURL
                 let cli = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
@@ -280,7 +281,7 @@ struct CoffeeCLI {
                     if commands.isEmpty { print("Not connected") }
                     else if AgentHooks.isFullyInstalled(cliPath: cli, agent: agent, settings: url) { print("Connected: \(commands.joined(separator: ", "))") }
                     else { print("Needs repair (incomplete or another copy): run barista hooks install\(agent == .claude ? "" : " --agent \(agent.rawValue)")") }
-                default: throw CoffeeError.message("Use: barista hooks install|uninstall|status [--agent claude|codex|cursor] [--settings PATH]")
+                default: throw CoffeeError.message("Use: barista hooks install|uninstall|status [--agent claude|codex|cursor|copilot|grok] [--settings PATH]")
                 }
                 return
             }
@@ -454,8 +455,8 @@ struct CoffeeCLI {
     barista history [--json]
     barista run [--name "Build"] [--display] [--max-awake 28800] -- COMMAND [ARG ...]
     barista mcp
-    barista hooks install|uninstall|status [--agent claude|codex|cursor] [--settings PATH]
-    barista setup [--agent claude|codex|cursor]
+    barista hooks install|uninstall|status [--agent claude|codex|cursor|copilot|grok] [--settings PATH]
+    barista setup [--agent claude|codex|cursor|copilot|grok]
     barista usage [--period today|week|month|all] [--json]
     barista report [--period today|week|month|all] [--output PATH] [--no-open] [--json]
     barista limits refresh [--agent claude|codex] [--json]
@@ -494,6 +495,8 @@ struct AgentHook {
     let socketPath: String
     let noLaunch: Bool
     var agent: HookAgent = .claude
+    /// Copilot's payload has no event name; its hook command passes it with --event.
+    var eventName: String? = nil
     static let ttl: Double = 1200
     static let hardCap: Double = 28800
 
@@ -501,7 +504,15 @@ struct AgentHook {
         // Read everything: a large tool input or output cut short would fail to parse and skip the renewal.
         let input = FileHandle.standardInput.readDataToEndOfFile()
         let event = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any]
-        let name = event?["hook_event_name"] as? String
+        // Grok Build also runs Claude Code's hooks; its own hook (from ~/.grok/hooks) handles the session.
+        let environment = ProcessInfo.processInfo.environment
+        if agent == .claude, environment["GROK_HOOK_EVENT"] != nil || environment["GROK_SESSION_ID"] != nil { return }
+        var name = eventName ?? event?["hook_event_name"] as? String
+        if agent == .copilot, let event, let name {
+            copilot(event, name: name)
+            return
+        }
+        if agent == .grok, name == "StopFailure" || name == "StopCancelled" { name = "Stop" }
         if agent == .cursor {
             // Cursor reads JSON from every hook: carry on, and let the prompt through.
             defer { print(name == "beforeSubmitPrompt" ? #"{"continue":true}"# : "{}") }
@@ -512,7 +523,7 @@ struct AgentHook {
         defer { if agent == .codex && name == "Stop" { print("{}") } }
         guard let event, let name, let session = event["session_id"] as? String,
               // Codex and Claude sessions never share a lease, even if their IDs collide.
-              let key = HookLeaseStore.key(agent == .claude ? session : "codex-\(session)") else { return }
+              let key = HookLeaseStore.key(agent == .claude ? session : "\(agent.rawValue)-\(session)") else { return }
         let store = HookLeaseStore(socketPath: socketPath)
         let cwd = (event["cwd"] as? String).map { ($0 as NSString).lastPathComponent } ?? ""
         let title = cwd.isEmpty ? agent.displayName : "\(agent.displayName) · \(cwd.prefix(80))"
@@ -521,6 +532,20 @@ struct AgentHook {
         case "PreToolUse", "PostToolUse": ensure(key, store: store, title: title, userInitiated: false)
         case "Stop": stop(key, store: store)
         case "SessionEnd": release(key, store: store)
+        default: break
+        }
+    }
+
+    /// GitHub Copilot CLI: camelCase events, `sessionId` in the payload.
+    private func copilot(_ event: [String: Any], name: String) {
+        guard let session = event["sessionId"] as? String, let key = HookLeaseStore.key("copilot-\(session)") else { return }
+        let store = HookLeaseStore(socketPath: socketPath)
+        let cwd = (event["cwd"] as? String).map { ($0 as NSString).lastPathComponent } ?? ""
+        let title = cwd.isEmpty ? agent.displayName : "\(agent.displayName) · \(cwd.prefix(80))"
+        switch name {
+        case "userPromptSubmitted": ensure(key, store: store, title: title, userInitiated: true)
+        case "preToolUse", "postToolUse": ensure(key, store: store, title: title, userInitiated: false)
+        case "agentStop", "sessionEnd": release(key, store: store)
         default: break
         }
     }

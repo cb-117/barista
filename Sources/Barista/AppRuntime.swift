@@ -841,6 +841,8 @@ final class AppRuntime: ObservableObject {
                 case .claude: notice = "Claude Code connected. New prompts keep your Mac awake until Claude finishes."
                 case .codex: notice = "Codex connected. One more step: Codex runs new hooks only after you trust them. In Codex, type /hooks and trust Barista’s hooks. Until then, Codex won’t keep your Mac awake."
                 case .cursor: notice = "Cursor connected. Its agent keeps your Mac awake while it works, and its turns appear under Usage."
+                case .copilot: notice = "GitHub Copilot connected. Copilot CLI keeps your Mac awake while it works, starting with its next session."
+                case .grok: notice = "Grok Build connected. It keeps your Mac awake while it works, starting with its next session."
                 }
             } else {
                 try AgentHooks.uninstall(agent: agent)

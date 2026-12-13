@@ -185,6 +185,8 @@ private struct AgentCard: View {
         case .claude: "asterisk"
         case .codex: "chevron.left.forwardslash.chevron.right"
         case .cursor: "cursorarrow.rays"
+        case .copilot: "airplane"
+        case .grok: "bolt.fill"
         }
     }
     private var tint: Color {
@@ -192,6 +194,8 @@ private struct AgentCard: View {
         case .claude: Color(red: 0.85, green: 0.47, blue: 0.34)
         case .codex: .black
         case .cursor: .indigo
+        case .copilot: Color(red: 0.13, green: 0.16, blue: 0.2)
+        case .grok: Color(white: 0.25)
         }
     }
     private func detail(_ status: AgentStatus) -> String {
@@ -206,6 +210,12 @@ private struct AgentCard: View {
         case (.claude, .notFound): "Install Claude Code and run it once, then connect here."
         case (.codex, .notFound): "Open Codex in ChatGPT or run the Codex CLI once, then connect here."
         case (.cursor, .notFound): "Install Cursor and open it once, then connect here."
+        case (.copilot, .connected): "Keeps your Mac awake while GitHub Copilot CLI works."
+        case (.copilot, .disconnected): "Adds ~/.copilot/hooks/barista.json. Copilot CLI loads it on its next session."
+        case (.copilot, .notFound): "Install GitHub Copilot CLI and run it once, then connect here."
+        case (.grok, .connected): "Keeps your Mac awake while Grok Build works. Barista ignores Grok’s copy of Claude’s hooks, so nothing counts twice."
+        case (.grok, .disconnected): "Adds ~/.grok/hooks/barista.json. Grok Build trusts your own hooks folder."
+        case (.grok, .notFound): "Install Grok Build and run it once, then connect here."
         }
     }
 }

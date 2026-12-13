@@ -324,6 +324,7 @@ struct SessionChecks {
         try widgetSnapshotChecks()
         linkChecks()
         metricsChecks()
+        try newAgentHookChecks()
         if CommandLine.arguments.contains("--power") {
             try checkNativePowerAssertions()
         }
