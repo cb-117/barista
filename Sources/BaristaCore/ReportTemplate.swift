@@ -49,7 +49,8 @@ public enum ReportTemplate {
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
   .tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
   .tile .label { color: var(--muted); font-size: 12px; }
-  .tile .value { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .value { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile { min-width: 0; }
   .tile .note { color: var(--faint); font-size: 11.5px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 16px; }
   .card h2 { font-size: 15px; margin: 0; font-weight: 650; }
@@ -121,7 +122,7 @@ public enum ReportTemplate {
   html.mac main { max-width: none; padding: 16px 20px 28px; }
   html.mac { --card: rgba(0,0,0,0.035); --line: rgba(0,0,0,0.08); --radius: 8px; }
   @media (prefers-color-scheme: dark) { html.mac { --card: rgba(255,255,255,0.05); --line: rgba(255,255,255,0.09); } }
-  html.mac .tile .value { font-size: 22px; }
+  html.mac .tile .value { font-size: clamp(16px, 1.9vw, 22px); }
   html.mac td { padding: 5px 8px; }
   html.mac .card { padding: 12px 14px; margin-bottom: 12px; }
   html.mac .tiles, html.windows .tiles { gap: 10px; margin-bottom: 12px; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
@@ -250,6 +251,8 @@ function tokens(value) {
 function cost(value) {
   if (value === null || value === undefined) return "—";
   if (value > 0 && value < 0.01) return "<$0.01";
+  // Whole dollars from $1,000 up, with thousands separators, so big totals fit their tiles.
+  if (value >= 1000) return "~$" + Math.round(value).toLocaleString("en-US");
   return "~$" + value.toFixed(2);
 }
 function axisDuration(seconds) {
