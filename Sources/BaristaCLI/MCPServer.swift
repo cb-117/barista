@@ -2,186 +2,310 @@ import BaristaCore
 import CoreFoundation
 import Foundation
 
-/// A stdio MCP server. The shared Mac app owns power assertions, not this subprocess.
-struct MCPServer {
-    let connection: AgentConnection
-    private static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-
-    func run() {
-        var initialized = false
-        while let line = readLine() {
-            var responseID: Any = NSNull()
-            do {
-                guard line.utf8.count <= 1_048_576, let data = line.data(using: .utf8) else {
-                    throw RPCError(code: -32700, message: "Expected a JSON message under 1 MiB.")
-                }
-                let decoded: Any
-                do { decoded = try JSONSerialization.jsonObject(with: data) }
-                catch { throw RPCError(code: -32700, message: "Invalid JSON.") }
-                guard let request = decoded as? [String: Any] else {
-                    throw RPCError(code: -32600, message: "Expected a JSON-RPC request object.")
-                }
-                if let id = request["id"] {
-                    guard id is String || (id is NSNumber && CFGetTypeID(id as! NSNumber) != CFBooleanGetTypeID()) else {
-                        throw RPCError(code: -32600, message: "Request ID must be a string or number.")
-                    }
-                    responseID = id
-                }
-                guard request["jsonrpc"] as? String == "2.0", let method = request["method"] as? String else {
-                    throw RPCError(code: -32600, message: "Expected a JSON-RPC 2.0 request.")
-                }
-                // Notifications never produce replies (including initialized/cancelled).
-                guard request["id"] != nil else { continue }
-                guard request["params"] == nil || request["params"] is [String: Any] else {
-                    throw RPCError(code: -32602, message: "params must be an object.")
-                }
-                let params = request["params"] as? [String: Any] ?? [:]
-                let result: [String: Any]
-                switch method {
-                case "initialize":
-                    guard let requested = params["protocolVersion"] as? String else {
-                        throw RPCError(code: -32602, message: "protocolVersion is required.")
-                    }
-                    initialized = true
-                    result = [
-                        "protocolVersion": Self.versions.contains(requested) ? requested : Self.versions[0],
-                        "capabilities": ["tools": ["listChanged": false]],
-                        "serverInfo": ["name": "barista", "title": "Barista", "version": BaristaVersion.current],
-                        "instructions": "Keep this Mac awake only during active work. Acquire a named session, renew it with heartbeats (default TTL: 300 seconds), report progress, and release your own ID when done or waiting for the user. Sessions stop on expiry, process exit, battery protection, or the user's Stop action. Never reacquire to override a user's Stop. Display stays off-friendly by default. No lid-closed sleep override."
-                    ]
-                case "ping": result = [:]
-                case "tools/list":
-                    guard initialized else { throw RPCError(code: -32000, message: "Initialize first.") }
-                    if params["cursor"] != nil { throw RPCError(code: -32602, message: "This server has no additional tool pages.") }
-                    result = ["tools": Self.tools]
-                case "tools/call":
-                    guard initialized else { throw RPCError(code: -32000, message: "Initialize first.") }
-                    result = try call(params)
-                default: throw RPCError(code: -32601, message: "Unsupported method: \(method)")
-                }
-                emit(["jsonrpc": "2.0", "id": responseID, "result": result])
-            } catch let error as RPCError {
-                emit(["jsonrpc": "2.0", "id": responseID, "error": ["code": error.code, "message": error.message]])
-            } catch {
-                emit(["jsonrpc": "2.0", "id": responseID, "error": ["code": -32603, "message": error.localizedDescription]])
-            }
-        }
-    }
-
-    private func call(_ params: [String: Any]) throws -> [String: Any] {
-        guard let name = params["name"] as? String,
-              let tool = Self.tools.first(where: { $0["name"] as? String == name }) else {
-            throw RPCError(code: -32602, message: "Unknown tool.")
-        }
-        guard params["arguments"] == nil || params["arguments"] is [String: Any] else {
-            throw RPCError(code: -32602, message: "arguments must be an object.")
-        }
-        let arguments = params["arguments"] as? [String: Any] ?? [:]
-        let schema = tool["inputSchema"] as! [String: Any]
-        let properties = schema["properties"] as! [String: Any]
-        let required = schema["required"] as? [String] ?? []
-        guard Set(arguments.keys).isSubset(of: Set(properties.keys)), required.allSatisfy({ arguments[$0] != nil }) else {
-            throw RPCError(code: -32602, message: "Unexpected or missing arguments for \(name).")
-        }
-        if name == "barista_usage" {
-            // Read from local logs in this process; the app isn't involved.
-            let period: UsagePeriod
-            if arguments["period"] == nil { period = .week }
-            else if let text = arguments["period"] as? String, let value = UsagePeriod(rawValue: text) { period = value }
-            else { return ["content": [["type": "text", "text": "period must be today, week, month, or all."]], "isError": true] }
-            let report = UsageStore.report(periods: [period])
-            return ["content": [["type": "text", "text": report.json()]], "structuredContent": report.jsonObject, "isError": false]
-        }
-        do {
-            let request: ControlRequest
-            switch name {
-            case "barista_status": request = ControlRequest(action: .status)
-            case "barista_history": request = ControlRequest(action: .history)
-            case "barista_acquire":
-                var pid: Int32?
-                if arguments["pid"] != nil {
-                    let value = try number(arguments, "pid", fallback: 0)
-                    guard value > 0, value.rounded() == value, value <= Double(Int32.max) else { throw CoffeeError.message("pid must be a positive process ID.") }
-                    pid = Int32(value)
-                }
-                request = ControlRequest(action: .acquire, title: try string(arguments, "title"),
-                                         seconds: try number(arguments, "ttl_seconds", fallback: 300),
-                                         display: try boolean(arguments, "display_awake", fallback: false), processID: pid,
-                                         maxSeconds: try number(arguments, "max_awake_seconds", fallback: 28800))
-            case "barista_heartbeat":
-                request = ControlRequest(action: .heartbeat, id: try string(arguments, "id"),
-                                         seconds: try number(arguments, "ttl_seconds", fallback: 300),
-                                         progress: arguments["progress"] == nil ? nil : try number(arguments, "progress", fallback: 0),
-                                         message: arguments["message"] == nil ? nil : try string(arguments, "message"))
-            case "barista_extend":
-                request = ControlRequest(action: .extend, id: try string(arguments, "id"),
-                                         seconds: try number(arguments, "seconds", fallback: 900))
-            case "barista_release": request = ControlRequest(action: .release, id: try string(arguments, "id"))
-            default: throw CoffeeError.message("Unknown tool.")
-            }
-            let reply = try connection.send(request)
-            let data = try CoffeeJSON.encoder().encode(reply)
-            let text = String(decoding: data, as: UTF8.self)
-            return ["content": [["type": "text", "text": text]], "structuredContent": try JSONSerialization.jsonObject(with: data), "isError": !reply.ok]
-        } catch {
-            return ["content": [["type": "text", "text": error.localizedDescription]], "isError": true]
-        }
-    }
-
-    private func string(_ values: [String: Any], _ key: String) throws -> String {
-        guard let value = values[key] as? String else { throw CoffeeError.message("\(key) must be a string.") }
-        return value
-    }
-    private func number(_ values: [String: Any], _ key: String, fallback: Double) throws -> Double {
-        guard let value = values[key] else { return fallback }
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else {
-            throw CoffeeError.message("\(key) must be a finite number.")
-        }
-        return number.doubleValue
-    }
-    private func boolean(_ values: [String: Any], _ key: String, fallback: Bool) throws -> Bool {
-        guard let value = values[key] else { return fallback }
-        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-            throw CoffeeError.message("\(key) must be a boolean.")
-        }
-        return number.boolValue
-    }
-    private func emit(_ message: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: message, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
-        FileHandle.standardOutput.write(data + Data([10]))
-    }
-
-    private static func tool(_ name: String, title: String, description: String, properties: [String: Any] = [:], required: [String] = [], readOnly: Bool = false) -> [String: Any] {
-        ["name": name, "title": title, "description": description,
-         "inputSchema": ["type": "object", "properties": properties, "required": required, "additionalProperties": false],
-         "annotations": ["readOnlyHint": readOnly, "destructiveHint": false, "idempotentHint": readOnly || name == "barista_release", "openWorldHint": false]]
-    }
-    private static var id: [String: Any] { ["type": "string", "description": "The session ID returned by barista_acquire."] }
-    private static var ttl: [String: Any] { ["type": "number", "exclusiveMinimum": 0, "maximum": 86400, "default": 300, "description": "Seconds until automatic expiry unless renewed. Use a short lease, then heartbeat during active work."] }
-    private static var tools: [[String: Any]] {
-        [
-            tool("barista_status", title: "Inspect awake sessions", description: "Get Mac awake/display state, active session owners, progress, expiry, and battery protection.", readOnly: true),
-            tool("barista_acquire", title: "Keep Mac awake for a task", description: "Acquire your own expiring awake session. Other agents keep their independent sessions. Default: 5-minute lease, 8-hour hard limit, display may sleep.", properties: [
-                "title": ["type": "string", "minLength": 1, "maxLength": 100, "description": "A short human-readable task name shown in the menu bar panel."],
-                "ttl_seconds": ttl, "display_awake": ["type": "boolean", "default": false],
-                "pid": ["type": "integer", "minimum": 1, "description": "Optional local process to watch; session ends when that process exits."],
-                "max_awake_seconds": ["type": "number", "exclusiveMinimum": 0, "maximum": 86400, "default": 28800]
-            ], required: ["title"]),
-            tool("barista_heartbeat", title: "Renew task and report progress", description: "Renew a live session and optionally publish progress/message. An expired or user-stopped session cannot be revived.", properties: [
-                "id": id, "ttl_seconds": ttl, "progress": ["type": "number", "minimum": 0, "maximum": 1],
-                "message": ["type": "string", "maxLength": 200]
-            ], required: ["id"]),
-            tool("barista_extend", title: "Extend a session timer", description: "Add seconds to an existing timer within its original hard limit.", properties: ["id": id, "seconds": ttl], required: ["id", "seconds"]),
-            tool("barista_release", title: "Release your awake session", description: "Release your own session when work completes or waits for user input. Other sessions remain active. Repeated releases are safe.", properties: ["id": id], required: ["id"]),
-            tool("barista_history", title: "Read recent session completions", description: "Read the last 20 local session summaries and reasons they ended. No command arguments or output are recorded.", readOnly: true),
-            tool("barista_usage", title: "Read agent token usage", description: "Sessions, requests, and tokens per agent (Claude Code, Codex, Cursor) and model for a period, from local logs, with costs estimated at API list prices (not what a subscription charges). Cursor reports turns and active time instead of tokens. Also active time, sessions, tokens, models, and cost per project (Git repository). Also each plan’s limits (percent used and reset time) with pace: projectedPercent at the reset, and limitAt when a limit is on course to run out first. Check it before starting a large job.", properties: [
-                "period": ["type": "string", "enum": ["today", "week", "month", "all"], "default": "week"]
-            ], readOnly: true)
-        ]
-    }
-}
+typealias MCPObject = [String: Any]
 
 private struct RPCError: Error {
     let code: Int
     let message: String
+    static let invalid = RPCError(code: -32602, message: "Invalid parameters.")
+}
+
+struct MCPFailure: Error {
+    let code: String
+    let message: String
+    init(_ code: String, _ message: String) { self.code = code; self.message = message }
+}
+
+private struct MCPTool {
+    let name: String
+    let description: String
+    let access: [String]
+    let resource: Bool
+    let list: String?
+    let properties: [String: MCPObject]
+    let required: [String]
+
+    init(_ definition: MCPObject, arguments: [String: MCPObject]) {
+        name = "barista_" + (definition["name"] as! String)
+        description = definition["description"] as! String
+        access = definition["access"] as! [String]
+        resource = definition["resource"] as? Bool == true
+        required = definition["required"] as? [String] ?? []
+        list = definition["list"] as? String
+        var props = arguments.filter { (definition["args"] as? [String] ?? []).contains($0.key) }
+        if list != nil {
+            props["limit"] = arguments["limit"]
+            props["cursor"] = arguments["cursor"]
+            props["fields"] = ["type": "array", "minItems": 1, "uniqueItems": true,
+                               "items": ["type": "string", "enum": definition["fields"] as! [String]] as MCPObject]
+        }
+        properties = props
+    }
+
+    var uri: String { "barista://" + name.dropFirst(8) }
+    var metadata: MCPObject {
+        let read = !access.contains("sessionControl")
+        return ["name": name, "description": description,
+                "inputSchema": ["type": "object", "additionalProperties": false, "required": required, "properties": properties] as MCPObject,
+                "annotations": ["readOnlyHint": read, "destructiveHint": false, "idempotentHint": read || name == "barista_release", "openWorldHint": false]]
+    }
+
+    func validate(_ args: MCPObject) throws {
+        guard Set(args.keys).isSubset(of: properties.keys), Set(required).isSubset(of: args.keys) else { throw RPCError.invalid }
+        for (key, value) in args {
+            let schema = properties[key]!
+            let invalid = MCPFailure("invalid_argument", "Invalid value for \(key).")
+            switch schema["type"] as? String {
+            case "string":
+                guard let text = value as? String, text.unicodeScalars.count >= schema["minLength"] as? Int ?? 0,
+                      text.unicodeScalars.count <= schema["maxLength"] as? Int ?? 128,
+                      (schema["enum"] as? [String])?.contains(text) != false else { throw invalid }
+                if key == "cursor", !text.utf8.allSatisfy({ (48...57).contains($0) }) { throw invalid }
+            case "array":
+                let allowed = (schema["items"] as! MCPObject)["enum"] as! [String]
+                guard let fields = value as? [String], !fields.isEmpty, fields.count == Set(fields).count,
+                      Set(fields).isSubset(of: allowed) else { throw invalid }
+            case "boolean":
+                guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { throw invalid }
+            case "number", "integer":
+                guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { throw invalid }
+                let d = n.doubleValue
+                guard d.isFinite, d >= (schema["minimum"] as? NSNumber)?.doubleValue ?? -.infinity,
+                      d > (schema["exclusiveMinimum"] as? NSNumber)?.doubleValue ?? -.infinity,
+                      d <= (schema["maximum"] as? NSNumber)?.doubleValue ?? .infinity,
+                      schema["type"] as? String != "integer" || d.rounded() == d else { throw invalid }
+            default: throw invalid
+            }
+        }
+    }
+}
+
+/// One stdio connection owns its own leases and cache. Never trust a client-supplied ID as authority.
+final class MCPServer {
+    let connection: AgentConnection
+    let monitor = SystemMonitor()
+    var snapshot: UsageReport?
+    private var owned = Set<String>()
+    private var released: [String] = []
+    private let tools: [MCPTool]
+    private static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+    static let budget = 65536
+
+    init(connection: AgentConnection) {
+        self.connection = connection
+        let catalog = try! JSONSerialization.jsonObject(with: Data(mcpCatalog.utf8)) as! MCPObject
+        tools = (catalog["tools"] as! [MCPObject]).map { MCPTool($0, arguments: catalog["arguments"] as! [String: MCPObject]) }
+    }
+
+    private var permissions: [String: Bool] {
+        let policy = MCPPermissions.load()
+        return ["system": policy.system, "usage": policy.usage, "prompts": policy.prompts, "sessionControl": policy.sessionControl]
+    }
+
+    private func allowed(_ permissions: [String: Bool]) -> [MCPTool] {
+        tools.filter { $0.access.allSatisfy { permissions[$0] == true } }
+    }
+
+    static func encode(_ object: MCPObject) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    private func emit(_ message: MCPObject) {
+        var data = (try? Self.encode(message)) ?? Data()
+        if data.isEmpty || data.count > Self.budget {
+            data = try! Self.encode(["jsonrpc": "2.0", "id": message["id"] ?? NSNull(),
+                                     "error": ["code": -32603, "message": "Response too large."] as MCPObject])
+        }
+        data.append(10)
+        FileHandle.standardOutput.write(data)
+    }
+
+    func run() {
+        var initialized = false
+        var line = Data()
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let size = read(STDIN_FILENO, &chunk, chunk.count)
+            if size < 0, errno == EINTR { continue }
+            guard size > 0 else { break }
+            for byte in chunk.prefix(size) {
+                if byte == 10 {
+                    handle(line, initialized: &initialized)
+                    line.removeAll(keepingCapacity: true)
+                } else if line.count <= 1_048_576 { line.append(byte) }
+            }
+        }
+        if !line.isEmpty { handle(line, initialized: &initialized) }
+    }
+
+    private func handle(_ line: Data, initialized: inout Bool) {
+        var responseID: Any = NSNull()
+        do {
+            guard line.count <= 1_048_576, let decoded = try? JSONSerialization.jsonObject(with: line, options: .fragmentsAllowed)
+            else { throw RPCError(code: -32700, message: "Invalid or oversized JSON.") }
+            guard let request = decoded as? MCPObject, request["jsonrpc"] as? String == "2.0",
+                  let method = request["method"] as? String else { throw RPCError(code: -32600, message: "Expected a JSON-RPC request.") }
+            guard let id = request["id"] else { return }
+            guard ((id as? String)?.utf8.count ?? 1025) <= 1024 || ((id as? NSNumber).map { CFGetTypeID($0) != CFBooleanGetTypeID() } == true)
+            else { throw RPCError(code: -32600, message: "Invalid request ID.") }
+            responseID = id
+            guard request["params"] == nil || request["params"] is MCPObject else { throw RPCError.invalid }
+            let params = request["params"] as? MCPObject ?? [:]
+            let result: MCPObject
+            if method == "initialize" {
+                guard !initialized, let version = params["protocolVersion"] as? String else { throw RPCError.invalid }
+                initialized = true
+                result = ["protocolVersion": Self.versions.contains(version) ? version : Self.versions[0],
+                          "capabilities": ["tools": ["listChanged": false], "resources": ["listChanged": false, "subscribe": false]],
+                          "serverInfo": ["name": "barista", "title": "Barista", "version": BaristaVersion.current],
+                          "instructions": "Acquire only during active work. Renew your own lease and release it when waiting. Never override a user stop."]
+            } else if method == "ping" { result = [:] }
+            else {
+                guard initialized else { throw RPCError(code: -32000, message: "Initialize first.") }
+                result = try dispatch(method, params)
+            }
+            emit(["jsonrpc": "2.0", "id": id, "result": result])
+        } catch let error as RPCError {
+            emit(["jsonrpc": "2.0", "id": responseID, "error": ["code": error.code, "message": error.message] as MCPObject])
+        } catch {
+            emit(["jsonrpc": "2.0", "id": responseID, "error": ["code": -32603, "message": "Internal error."] as MCPObject])
+        }
+    }
+
+    private func dispatch(_ method: String, _ params: MCPObject) throws -> MCPObject {
+        let policy = permissions
+        let available = allowed(policy)
+        let resource = method == "resources/read"
+        if params["cursor"] != nil { throw RPCError.invalid }
+        switch method {
+        case "tools/list": return ["tools": available.map(\.metadata)]
+        case "resources/list":
+            return ["resources": available.filter(\.resource).map { ["uri": $0.uri, "name": $0.name, "mimeType": "application/json"] }]
+        case "resources/templates/list": return ["resourceTemplates": []]
+        case "tools/call", "resources/read": break
+        default: throw RPCError(code: -32601, message: "Unsupported method.")
+        }
+        guard let tool = tools.first(where: { resource ? $0.resource && $0.uri == params["uri"] as? String : $0.name == params["name"] as? String })
+        else { throw RPCError(code: resource ? -32002 : -32602, message: "Unknown tool or resource.") }
+        var outcome = "invalid"
+        defer { audit(tool.name, outcome) }
+        guard params["arguments"] == nil || (!resource && params["arguments"] is MCPObject) else { throw RPCError.invalid }
+        let args = params["arguments"] as? MCPObject ?? [:]
+        do {
+            guard available.contains(where: { $0.name == tool.name }) else { throw MCPFailure("permission_denied", "Access disabled in Barista.") }
+            try tool.validate(args)
+            guard let reply = try? connection.send(ControlRequest(action: .status)), reply.ok, let state = reply.state else {
+                throw MCPFailure("unavailable", "Local agent access is disabled or unavailable.")
+            }
+            var object: MCPObject
+            if tool.access.contains("sessionControl") { object = try control(tool.name, args, state) }
+            else if tool.name == "barista_doctor" || tool.name == "barista_capabilities" {
+                object = ["version": state.version, "connected": true, "permissions": policy, "maxResponseBytes": Self.budget, "tools": available.map(\.name)]
+            } else if let sessions = try sessionData(tool.name, state) { object = sessions }
+            else { object = try insights(tool.name, args, state) }
+            if let key = tool.list { try page(&object, key, args) }
+            let data = try Self.encode(object)
+            guard data.count <= 50000 else { throw MCPFailure("too_large", "Request a narrower scope or fewer fields.") }
+            outcome = "ok"
+            if resource { return ["contents": [["uri": tool.uri, "mimeType": "application/json", "text": String(decoding: data, as: UTF8.self)]]] }
+            return ["isError": false, "structuredContent": object,
+                    "content": [["type": "text", "text": data.count < 4096 ? String(decoding: data, as: UTF8.self) : "See structuredContent for \(tool.name)."]]]
+        } catch let failure as MCPFailure {
+            outcome = failure.code
+            if resource { throw RPCError(code: -32002, message: failure.message) }
+            return ["isError": true, "content": [["type": "text", "text": failure.message]],
+                    "structuredContent": ["error": ["code": failure.code, "message": failure.message]]]
+        }
+    }
+
+    private func page(_ object: inout MCPObject, _ key: String, _ args: MCPObject) throws {
+        let rows = object[key] as? [MCPObject] ?? []
+        let offset = Int(args["cursor"] as? String ?? "0") ?? 0
+        guard offset <= rows.count else { throw MCPFailure("invalid_argument", "Invalid cursor.") }
+        let limit = args["limit"] as? Int ?? (key == "projects" ? 15 : 30)
+        let fields = args["fields"] as? [String]
+        var batch: [MCPObject] = []
+        var bytes = 0
+        for row in rows.dropFirst(offset).prefix(limit) {
+            let selected = row.filter { fields?.contains($0.key) ?? true }
+            bytes += try Self.encode(selected).count + 1
+            if bytes > 24000 { break }
+            batch.append(selected)
+        }
+        if offset + batch.count < rows.count {
+            guard !batch.isEmpty else { throw MCPFailure("too_large", "Select fewer fields.") }
+            object["nextCursor"] = String(offset + batch.count)
+        }
+        object[key] = batch
+    }
+
+    private func control(_ name: String, _ args: MCPObject, _ state: SessionSnapshot) throws -> MCPObject {
+        let id = args["id"] as? String
+        if let id, !owned.contains(id) {
+            if name == "barista_release", released.contains(id) { return ["ok": true] }
+            throw MCPFailure("not_owner", "Lease not owned by this connection.")
+        }
+        let request: ControlRequest
+        switch name {
+        case "barista_acquire":
+            owned.formIntersection(state.sessions.map(\.id))
+            request = ControlRequest(action: .acquire, title: args["title"] as? String, seconds: args["ttl_seconds"] as? Double ?? 300,
+                                     display: args["display_awake"] as? Bool ?? false, processID: args["pid"] as? Int32,
+                                     maxSeconds: args["max_awake_seconds"] as? Double ?? 28800, stopToken: state.stopToken)
+        case "barista_heartbeat":
+            request = ControlRequest(action: .heartbeat, id: id, seconds: args["ttl_seconds"] as? Double ?? 300,
+                                     progress: args["progress"] as? Double, message: args["message"] as? String)
+        case "barista_extend": request = ControlRequest(action: .extend, id: id, seconds: args["seconds"] as? Double)
+        default: request = ControlRequest(action: .release, id: id)
+        }
+        guard let reply = try? connection.send(request), reply.ok else { throw MCPFailure("rejected", "Lease expired, stopped or refused by Barista.") }
+        if name == "barista_acquire", let lease = reply.session { owned.insert(lease.id) }
+        if name == "barista_release", let id {
+            owned.remove(id)
+            released = Array((released + [id]).suffix(128))
+        }
+        var result: MCPObject = ["ok": true]
+        if let session = reply.session { result["session"] = try sessionRow(session) }
+        return result
+    }
+
+    private func sessionRow(_ session: CoffeeLease) throws -> MCPObject {
+        var row = try JSONSerialization.jsonObject(with: CoffeeJSON.encoder().encode(session)) as! MCPObject
+        row.removeValue(forKey: "processIdentity")
+        row.removeValue(forKey: "processID")
+        row["owned"] = owned.contains(session.id)
+        if !owned.contains(session.id) {
+            for field in ["id", "message", "title"] { row.removeValue(forKey: field) }
+        }
+        return row
+    }
+
+    private func sessionData(_ name: String, _ state: SessionSnapshot) throws -> MCPObject? {
+        guard ["barista_status","barista_sessions","barista_history","barista_activity"].contains(name) else { return nil }
+        let sessions = try state.sessions.map(sessionRow)
+        let history = state.history.map { ["source": $0.source.rawValue, "startedAt": $0.startedAt.ISO8601Format(),
+                                           "endedAt": $0.endedAt.ISO8601Format(), "reason": $0.reason.rawValue] as MCPObject }
+        switch name {
+        case "barista_sessions": return ["sessions": sessions]
+        case "barista_history": return ["history": history]
+        case "barista_activity": return ["activity": (sessions + history).sorted { ($0["startedAt"] as? String ?? "") > ($1["startedAt"] as? String ?? "") }]
+        default: return ["ok": true, "state": ["awake": state.awake, "displayAwake": state.displayAwake,
+                                               "batteryBlocked": state.batteryBlocked, "batteryThreshold": state.batteryThreshold,
+                                               "sessionCount": sessions.count, "sessions": Array(sessions.prefix(20))] as MCPObject]
+        }
+    }
+
+    private func audit(_ tool: String, _ outcome: String) {
+        let dir = UsageLocations.dataDirectory
+        let file = dir.appendingPathComponent("mcp-calls.jsonl")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fd = open(file.path, O_APPEND | O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { return }
+        if info.st_size >= 262144 { _ = ftruncate(fd, 0) }
+        let data = try? Self.encode(["at": Date().ISO8601Format(), "tool": tool, "result": outcome])
+        if let data { _ = (data + Data([10])).withUnsafeBytes { write(fd, $0.baseAddress, $0.count) } }
+    }
 }

@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a reproducible problem with Barista.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Leave out prompts, account details, private paths and pairing codes. [Report security issues privately](https://github.com/cb-117/barista/security/advisories/new).
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where does this apply?
+      multiple: true
+      options:
+        - macOS
+        - Windows
+        - Linux
+        - iPhone
+        - Apple Watch
+        - CLI, hooks or MCP
+        - Widgets
+        - Website or docs
+        - Companion relay
+        - Other or unsure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Version or commit"
+      description: "Include your install method if known."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "How can we reproduce it?"
+      description: "Start with the app state, list the actions and mention whether other sessions were active."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "What did you expect?"
+      description: "Which task should have kept the computer awake, ended or changed?"
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: "What happened?"
+      description: "Include any error text after removing private information."
+    validations:
+      required: true

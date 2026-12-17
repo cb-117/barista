@@ -118,6 +118,21 @@ struct CoffeeCLI {
                 return
             }
             if options.command == "mcp" {
+                if !options.positionals.isEmpty {
+                    try options.validate(values: ["--agent"], positionalCount: 1)
+                    guard let agent = HookAgent(rawValue: options.values["--agent"] ?? ""), agent != .grok else {
+                        throw CoffeeError.message("Choose --agent claude, codex, cursor or copilot.")
+                    }
+                    let cli = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
+                    switch options.positionals[0] {
+                    case "install": try MCPConfig.install(agent, cliPath: cli)
+                    case "uninstall": try MCPConfig.uninstall(agent)
+                    case "status": break
+                    default: throw CoffeeError.message("Use barista mcp install|uninstall|status --agent NAME")
+                    }
+                    print(MCPConfig.status(agent, cliPath: cli).rawValue)
+                    return
+                }
                 try options.validate()
                 MCPServer(connection: connection).run()
                 return
@@ -129,11 +144,10 @@ struct CoffeeCLI {
                 let ok: Bool, message: String
                 switch options.values["--agent"] ?? "claude" {
                 case "claude":
-                    // An explicit command, so macOS may ask for Keychain access; the app's background reads never do.
-                    let outcome = runBlocking { await ClaudeAccount.refresh(interactive: true) }
-                    (ok, message) = (outcome.ok, outcome.message)
+                    ok = ClaudeLimits.current(now: Date()).available
+                    message = ok ? "Claude Code limits refreshed." : "Run Claude Code with the Barista status line to report limits."
                 case "codex":
-                    let outcome = runBlocking { await CodexAccount.refresh() }
+                    let outcome = CodexAccount.refresh()
                     (ok, message) = (outcome.ok, outcome.message)
                 default: throw CoffeeError.message("--agent must be claude or codex.")
                 }
@@ -243,7 +257,7 @@ struct CoffeeCLI {
                     guard let agent = HookAgent(rawValue: name) else { throw CoffeeError.message("--agent must be claude, codex, cursor, copilot, or grok.") }
                     agents = [agent]
                 } else {
-                    agents = HookAgent.allCases.filter(\.isInstalled)
+                    agents = HookAgent.supported.filter(\.isInstalled)
                 }
                 for agent in agents {
                     try AgentHooks.install(cliPath: cli, agent: agent)
@@ -281,7 +295,7 @@ struct CoffeeCLI {
                     if commands.isEmpty { print("Not connected") }
                     else if AgentHooks.isFullyInstalled(cliPath: cli, agent: agent, settings: url) { print("Connected: \(commands.joined(separator: ", "))") }
                     else { print("Needs repair (incomplete or another copy): run barista hooks install\(agent == .claude ? "" : " --agent \(agent.rawValue)")") }
-                default: throw CoffeeError.message("Use: barista hooks install|uninstall|status [--agent claude|codex|cursor|copilot|grok] [--settings PATH]")
+                default: throw CoffeeError.message("Use: barista hooks install|uninstall|status [--agent claude|codex|copilot|grok] [--settings PATH]")
                 }
                 return
             }
@@ -455,8 +469,9 @@ struct CoffeeCLI {
     barista history [--json]
     barista run [--name "Build"] [--display] [--max-awake 28800] -- COMMAND [ARG ...]
     barista mcp
-    barista hooks install|uninstall|status [--agent claude|codex|cursor|copilot|grok] [--settings PATH]
-    barista setup [--agent claude|codex|cursor|copilot|grok]
+    barista mcp install|uninstall|status --agent claude|codex|copilot
+    barista hooks install|uninstall|status [--agent claude|codex|copilot|grok] [--settings PATH]
+    barista setup [--agent claude|codex|copilot|grok]
     barista usage [--period today|week|month|all] [--json]
     barista report [--period today|week|month|all] [--output PATH] [--no-open] [--json]
     barista limits refresh [--agent claude|codex] [--json]
@@ -495,6 +510,7 @@ struct AgentHook {
     let socketPath: String
     let noLaunch: Bool
     var agent: HookAgent = .claude
+    /// Copilot's payload has no event name; its hook command passes it with --event.
     var eventName: String? = nil
     static let ttl: Double = 1200
     static let hardCap: Double = 28800
@@ -503,7 +519,8 @@ struct AgentHook {
         // Read everything: a large tool input or output cut short would fail to parse and skip the renewal.
         let input = FileHandle.standardInput.readDataToEndOfFile()
         let event = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any]
-        // Grok invokes Claude hooks too. A nested Claude process can inherit Grok's environment.
+        // Grok Build also runs Claude Code's hooks; its own hook (from ~/.grok/hooks) handles the session.
+        // A Claude process nested under Grok inherits Grok's environment, so skip only Grok's own session.
         if agent == .claude {
             let environment = ProcessInfo.processInfo.environment
             if let grokID = environment["GROK_SESSION_ID"], !grokID.isEmpty {
@@ -512,14 +529,16 @@ struct AgentHook {
                 return
             }
         }
-        var name = event?["hook_event_name"] as? String
-        if agent == .copilot {
-            switch eventName {
-            case "userPromptSubmitted": name = "UserPromptSubmit"
-            case "preToolUse", "postToolUse": name = "PreToolUse"
-            case "agentStop", "sessionEnd": name = "SessionEnd"
-            default: return
-            }
+        var name = eventName ?? event?["hook_event_name"] as? String
+        // Only the agent's user-submit event can persist prompt text.
+        if agent != .cursor, let event, name == agent.events.first,
+           let text = event["prompt"] as? String {
+            let folder = ((event["workspace_roots"] as? [Any])?.first as? String) ?? (event["cwd"] as? String)
+            PromptLog.save(agent: agent, text: text, project: folder.map { ($0 as NSString).lastPathComponent })
+        }
+        if agent == .copilot, let event, let name {
+            copilot(event, name: name)
+            return
         }
         if agent == .grok, name == "StopFailure" || name == "StopCancelled" { name = "Stop" }
         if agent == .cursor {
@@ -545,7 +564,21 @@ struct AgentHook {
         }
     }
 
-    /// Cursor records turn metadata for usage tracking and keeps the Mac awake per conversation.
+    /// GitHub Copilot CLI: camelCase events, `sessionId` in the payload.
+    private func copilot(_ event: [String: Any], name: String) {
+        guard let session = event["sessionId"] as? String, let key = HookLeaseStore.key("copilot-\(session)") else { return }
+        let store = HookLeaseStore(socketPath: socketPath)
+        let cwd = (event["cwd"] as? String).map { ($0 as NSString).lastPathComponent } ?? ""
+        let title = cwd.isEmpty ? agent.displayName : "\(agent.displayName) · \(cwd.prefix(80))"
+        switch name {
+        case "userPromptSubmitted": ensure(key, store: store, title: title, userInitiated: true)
+        case "preToolUse", "postToolUse": ensure(key, store: store, title: title, userInitiated: false)
+        case "agentStop", "sessionEnd": release(key, store: store)
+        default: break
+        }
+    }
+
+    /// Cursor: records prompts and stops for usage tracking, and keeps the Mac awake per conversation.
     private func cursor(_ event: [String: Any], name: String) {
         guard let conversation = event["conversation_id"] as? String else { return }
         let generation = event["generation_id"] as? String ?? ""

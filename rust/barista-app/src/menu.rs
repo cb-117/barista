@@ -188,11 +188,15 @@ pub fn build(app: &Shared) -> Model {
 
     let tasks: Vec<&CoffeeLease> = session.sessions().iter().filter(|s| s.source != SessionSource::Manual).collect();
     for lease in &tasks {
-        let mut text = lease.title.clone();
+        let mut text = if state.prefs.privacy_mode {
+            "Task".into()
+        } else {
+            lease.title.clone()
+        };
         if let Some(progress) = lease.progress {
             text.push_str(&format!(" · {}%", (progress * 100.0).round()));
         }
-        if let Some(message) = &lease.message {
+        if let Some(message) = lease.message.as_ref().filter(|_| !state.prefs.privacy_mode) {
             text.push_str(&format!(" · {message}"));
         }
         let mut submenu = Vec::new();
@@ -289,12 +293,7 @@ pub fn build(app: &Shared) -> Model {
         ));
     }
     for (agent, status) in &state.agents {
-        let name = match agent {
-            HookAgent::Claude => "Claude Code",
-            HookAgent::Codex => "ChatGPT Codex",
-            HookAgent::Cursor => "Cursor",
-            HookAgent::Copilot | HookAgent::Grok => agent.display_name(),
-        };
+        let name = agent.display_name();
         let (text, id) = match status {
             AgentStatus::Connected => (format!("{name}: connected · Disconnect"), "disconnect"),
             AgentStatus::Moved => (format!("{name}: needs repair · Reconnect"), "connect"),
@@ -309,6 +308,9 @@ pub fn build(app: &Shared) -> Model {
         });
         signature.push(text);
     }
+    let extra = crate::desktop::settings(state);
+    signature.push(format!("{extra:?}"));
+    settings.extend(extra);
     settings.push(item("copy:cli", "Copy CLI path"));
     settings.push(item("copy:mcp", "Copy MCP setup"));
     menu.push(Entry::Submenu {
@@ -325,18 +327,15 @@ pub fn build(app: &Shared) -> Model {
         enabled: true,
         children: usage,
     });
-    menu.push(item(
-        "usage-report",
-        if cfg!(windows) {
-            "Projects & history…"
-        } else {
-            "Open usage report…"
-        },
-    ));
+    menu.push(item("usage-report", "Open dashboard…"));
 
     let mut history = Vec::new();
     for event in session.history().iter().take(10) {
-        history.push(label(&format!("{} · {}", event.title, event.reason.label())));
+        history.push(label(&format!(
+            "{} · {}",
+            if state.prefs.privacy_mode { "Session" } else { &event.title },
+            event.reason.label()
+        )));
     }
     if !session.history().is_empty() {
         history.push(Entry::Separator);
@@ -359,7 +358,9 @@ pub fn build(app: &Shared) -> Model {
     menu.push(item("quit", "Quit Barista"));
 
     let active = session.is_active();
-    let tooltip = if active {
+    let tooltip = if active && prefs.privacy_mode {
+        format!("{} active", session.sessions().len())
+    } else if active {
         session.sessions().iter().map(|s| s.title.as_str()).collect::<Vec<_>>().join(" · ")
     } else {
         "Barista · resting".to_string()
@@ -385,6 +386,9 @@ pub fn build(app: &Shared) -> Model {
 pub fn handle(app: &Shared, id: &str) -> bool {
     let (command, argument) = id.split_once(':').unwrap_or((id, ""));
     let mut state = lock(app);
+    if crate::desktop::handle(&mut state, app, command, argument) {
+        return false;
+    }
     match command {
         "quit" => return true,
         "dismiss-notice" => state.notice = None,
@@ -403,8 +407,14 @@ pub fn handle(app: &Shared, id: &str) -> bool {
             }
         }
         "stop-manual" => state.session.stop_manual(),
-        "cancel" => state.session.cancel(argument),
-        "stop-all" => state.session.stop(EndReason::Stopped),
+        "cancel" => {
+            state.session.cancel(argument);
+            state.tick_schedule();
+        }
+        "stop-all" => {
+            state.session.stop(EndReason::Stopped);
+            state.tick_schedule();
+        }
         "toggle" => match argument {
             "display" => {
                 let value = !state.prefs.keep_display_awake;
@@ -576,7 +586,7 @@ fn usage_menu(report: Option<&serde_json::Value>, loading: bool) -> (Vec<Entry>,
             "No usage yet".to_string()
         }),
         Some(report) if !has_activity(report) => {
-            lines.push("No Claude Code, Codex, or Cursor activity on this computer yet".to_string());
+            lines.push("No usage recorded on this computer yet".to_string());
         }
         Some(report) => {
             let limits: Vec<&serde_json::Value> = report["limits"]
@@ -694,14 +704,7 @@ pub fn build_short(app: &Shared) -> Model {
         menu.push(item("stop-all", "Stop all"));
     }
     menu.push(Entry::Separator);
-    menu.push(item(
-        "usage-report",
-        if cfg!(windows) {
-            "Projects & history…"
-        } else {
-            "Open usage report…"
-        },
-    ));
+    menu.push(item("usage-report", "Open dashboard…"));
     menu.push(item("panel:open", "Open Barista"));
     menu.push(item("quit", "Quit Barista"));
     signature.push(session.is_active().to_string());
@@ -807,12 +810,13 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
                 (_, Some(end)) => (None, Some((end * 1000.0) as i64)),
                 (_, None) => (Some("Until stopped"), None),
             };
-            let detail = lease.message.clone().or_else(|| until.map(|until| format!("{until} · {display}")));
+            let message = lease.message.as_ref().filter(|_| !state.prefs.privacy_mode);
+            let detail = message.cloned().or_else(|| until.map(|until| format!("{until} · {display}")));
             json!({
                 "id": lease.id,
-                "title": lease.title,
+                "title": if state.prefs.privacy_mode { "Task" } else { &lease.title },
                 "source": lease.source.as_str(),
-                "message": lease.message,
+                "message": message,
                 "progress": lease.progress,
                 "detail": detail,
                 "endsAt": ends_at,
@@ -824,8 +828,9 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
         .history()
         .iter()
         .take(10)
-        .map(|event| json!({"title": event.title, "reason": event.reason.label(), "endedAt": (event.ended_at * 1000.0) as i64}))
+        .map(|event| json!({"title": if state.prefs.privacy_mode { "Session" } else { &event.title }, "reason": event.reason.label(), "endedAt": (event.ended_at * 1000.0) as i64}))
         .collect();
+    let capture = barista_core::mcp::insights::prompts::Capture::load();
     let agents: Vec<serde_json::Value> = state
         .agents
         .iter()
@@ -841,7 +846,7 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
             } else {
                 agent.display_name()
             };
-            json!({"key": agent.name(), "name": name, "status": status})
+            json!({"key": agent.name(), "savePrompts": capture.enabled(*agent), "mcp": crate::desktop::registration(*agent), "name": name, "status": status})
         })
         .collect();
     let prefs = &state.prefs;
@@ -861,6 +866,13 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
         "sessionCount": session.sessions().len(),
         "history": history,
         "prefs": {
+            "privacy": prefs.privacy_mode,
+            "focus": prefs.focus_mode,
+            "quiet": prefs.quiet_nights,
+            "compact": prefs.compact_panel,
+            "follow": prefs.follow_codex,
+            "schedule": prefs.schedule.enabled,
+            "permissions": barista_core::mcp::permissions(),
             "keepDisplayAwake": prefs.keep_display_awake,
             "batteryThreshold": prefs.battery_threshold,
             "notifications": prefs.notifications_enabled,
@@ -877,7 +889,7 @@ pub fn panel_state(app: &Shared) -> serde_json::Value {
         },
         "week": state.usage_week,
         "agents": agents,
-        "usage": state.usage_panel,
+        "usage": state.usage_panel.as_ref().map(|v|crate::desktop::sanitize(v.clone(),prefs.privacy_mode)),
         "usageLoading": state.usage_loading,
         "usageSummary": usage_summary(state.usage.as_ref()),
         "usageHasActivity": state.usage.as_ref().map(has_activity).unwrap_or(false),

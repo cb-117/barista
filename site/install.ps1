@@ -5,7 +5,7 @@
 # Downloads the latest Barista Setup (a free, open-source app that keeps the PC awake while timers,
 # commands, and AI agents work), checks it against the release's SHA-256, and runs it silently for
 # the current user: it installs to %LOCALAPPDATA%\Programs\Barista, starts Barista when you sign in,
-# adds it to your PATH and Start menu, connects Claude Code, Codex, and Cursor if they're set up for
+# adds it to your PATH and Start menu, connects supported coding agents if they're set up for
 # this user, and starts Barista in the notification area. Re-running updates it.
 # No administrator rights needed. (For an all-users install, run Barista-Setup.exe yourself.)
 

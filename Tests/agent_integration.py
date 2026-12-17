@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the shipped CLI and stdio MCP against an isolated, fake-power service."""
 import argparse
+import mcp_contract
 import json
 import os
 import shlex
@@ -78,8 +79,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         print('PASS lifecycle: process exit and stale heartbeats end sessions', flush=True)
 
         # Usage reads agent logs: point it at empty folders so tests never touch real state.
-        isolated = {**os.environ, 'BARISTA_DATA_DIR': str(Path(temporary) / 'data'),
-                    'CLAUDE_CONFIG_DIR': str(Path(temporary) / 'no-claude'), 'CODEX_HOME': str(Path(temporary) / 'no-codex')}
+        isolated = mcp_contract.environment(temporary)
         mcp = subprocess.Popen([str(cli), 'mcp', '--socket', path, '--no-launch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=isolated)
         def rpc(identifier, method, params=None):
             message = {'jsonrpc': '2.0', 'id': identifier, 'method': method}
@@ -95,8 +95,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert initialized['protocolVersion'] == '2025-11-25' and 'tools' in initialized['capabilities']
         mcp.stdin.write(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}) + '\n')
         mcp.stdin.flush()
-        tools = rpc(2, 'tools/list')['result']['tools']
-        assert len(tools) == 7 and all(t['inputSchema']['additionalProperties'] is False for t in tools)
+        mcp_contract.contract(rpc, cli, path, isolated)
         usage = rpc('usage', 'tools/call', {'name': 'barista_usage', 'arguments': {'period': 'today'}})['result']
         assert not usage['isError'] and [p['id'] for p in usage['structuredContent']['periods']] == ['today'], usage
         assert rpc('usage-bad', 'tools/call', {'name': 'barista_usage', 'arguments': {'period': 'year'}})['result']['isError']
@@ -129,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
 
         def hook(event, session_id='claude-test-1', raw=None):
             payload = raw if raw is not None else json.dumps({'session_id': session_id, 'hook_event_name': event, 'cwd': '/tmp/my-project'})
-            result = subprocess.run([str(cli), 'hook', '--socket', path, '--no-launch'], input=payload, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([str(cli), 'hook', '--socket', path, '--no-launch'], input=payload, env=isolated, capture_output=True, text=True, timeout=10)
             assert result.returncode == 0 and result.stdout == '', (event, result)
         def claude_sessions():
             return [s for s in invoke('status')['state']['sessions'] if s['title'] == 'Claude Code · my-project']
@@ -209,7 +208,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert claude_sessions() == []
         # Cold start: hooks create the private control directory before Barista ever ran.
         cold = Path(temporary) / 'cold' / 'control.sock'
-        result = subprocess.run([str(cli), 'hook', '--socket', str(cold), '--no-launch'], input=json.dumps({'session_id': 'cold-1', 'hook_event_name': 'UserPromptSubmit'}), capture_output=True, text=True, timeout=10)
+        result = subprocess.run([str(cli), 'hook', '--socket', str(cold), '--no-launch'], input=json.dumps({'session_id': 'cold-1', 'hook_event_name': 'UserPromptSubmit'}), env=isolated, capture_output=True, text=True, timeout=10)
         assert result.returncode == 0 and result.stdout == ''
         assert (cold.parent / 'hooks').is_dir() and cold.parent.stat().st_mode & 0o777 == 0o700, 'hook must get past its lock on a fresh account'
         print('PASS Claude Code hooks: prompt acquires, tools renew, stop releases, background commands kept awake, user stop respected, no revival, cold start, silent stdout', flush=True)
@@ -268,7 +267,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert hooks_cmd('status').startswith('Not connected'), 'Codex and Claude settings are independent'
         def codex_hook(event, session_id='thr_codex_1'):
             payload = json.dumps({'session_id': session_id, 'hook_event_name': event, 'cwd': '/tmp/my-project', 'turn_id': 't1', 'model': 'gpt'})
-            result = subprocess.run([str(cli), 'hook', '--agent', 'codex', '--socket', path, '--no-launch'], input=payload, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([str(cli), 'hook', '--agent', 'codex', '--socket', path, '--no-launch'], input=payload, env=isolated, capture_output=True, text=True, timeout=10)
             assert result.returncode == 0, (event, result)
             return result.stdout
         def codex_sessions():
@@ -289,64 +288,8 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert not codex_settings.exists(), 'a hooks.json that only held Barista hooks is removed on disconnect'
         print('PASS Codex hooks: installer, separate sessions, JSON Stop reply, silent prompt hook, clean disconnect', flush=True)
 
-        # Exercise the actual commands written by each installer, without a shell or a real agent.
-        marker = 'PRIVATE_PROMPT_6df7980e'
-        for agent, label, events in [
-            ('copilot', 'GitHub Copilot', ['userPromptSubmitted', 'preToolUse', 'postToolUse', 'agentStop', 'sessionEnd']),
-            ('grok', 'Grok Build', ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'StopCancelled', 'StopFailure', 'SessionEnd']),
-        ]:
-            folder = Path(temporary) / agent
-            settings = folder / 'hooks' / 'barista.json'
-            settings.parent.mkdir(parents=True)
-            env = {**isolated, agent.upper() + '_HOME': str(folder)}
-            def configure(action, ok=True):
-                result = subprocess.run([str(cli), 'hooks', action, '--agent', agent], env=env,
-                                        capture_output=True, text=True, timeout=10)
-                assert (result.returncode == 0) == ok, result
-                return result.stdout
-            bad = json.dumps({'hooks': {events[0]: 'invalid'}})
-            settings.write_text(bad)
-            configure('install', ok=False)
-            assert settings.read_text() == bad
-            original = {'hooks': {'custom': [{'command': 'notify-send done'}]}}
-            if agent == 'copilot':
-                original['version'] = 1
-            settings.write_text(json.dumps(original))
-            configure('install')
-            configure('install')
-            assert configure('status').startswith('Connected')
-            hooks = json.loads(settings.read_text())['hooks']
-            def fire(event):
-                [entry] = hooks[event]
-                payload = {'cwd': '/tmp/my-project', 'prompt': marker, 'tool_input': marker}
-                if agent == 'copilot':
-                    payload['sessionId'] = 'shared'
-                    assert entry['timeoutSec'] == 10 and entry['bash'].endswith(' --event ' + event)
-                    command = entry['bash']
-                else:
-                    payload.update(session_id='shared', hook_event_name=event)
-                    [hook_entry] = entry['hooks']
-                    command = hook_entry['command']
-                args = shlex.split(command)
-                assert Path(args[0]).resolve() == cli.resolve()
-                result = subprocess.run([*args, '--socket', path, '--no-launch'], env=env,
-                                        input=json.dumps(payload), capture_output=True, text=True, timeout=10)
-                assert result.returncode == 0 and result.stdout == result.stderr == '', result
-                state = invoke('status')['state']
-                assert marker not in json.dumps(state)
-                return [s for s in state['sessions'] if s['title'] == label + ' · my-project']
-            for stop in events[3:]:
-                [lease] = fire(events[0])
-                for tool in events[1:3]:
-                    [renewed] = fire(tool)
-                    assert renewed['id'] == lease['id'] and renewed['message'] == 'Working'
-                assert not fire(stop) and not fire(events[1])
-            configure('uninstall')
-            assert json.loads(settings.read_text()) == original
-            settings.unlink()
-            configure('install')
-            configure('uninstall')
-            assert not settings.exists()
+        mcp_contract.hooks(cli, path, invoke, isolated)
+        # 0.1.4: a Claude hook steps aside only for its own Grok session, not for Claude started inside Grok.
         def claude_in_grok(event, **environment):
             payload = {'session_id': 'shared', 'hook_event_name': event, 'cwd': '/tmp/my-project'}
             result = subprocess.run([str(cli), 'hook', '--socket', path, '--no-launch'], check=True,
@@ -364,15 +307,13 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert nested['id'] == renewed['id'] and renewed['message'] == 'Working'
         claude_in_grok('SessionEnd', GROK_SESSION_ID='parent')
         assert not claude_sessions()
-        for file in Path(temporary).rglob('*'):
-            if file.is_file():
-                assert marker.encode() not in file.read_bytes(), file
-        print('PASS Copilot and Grok hooks: lifecycle, clean disconnect, no duplicate Claude session or saved prompt text', flush=True)
+        print('PASS Claude inside Grok: only the Grok session itself is skipped', flush=True)
 
         # barista setup connects every agent found for this user, then confirms Barista is running.
         home = Path(temporary) / 'home'
         (home / '.claude').mkdir(parents=True); (home / '.codex').mkdir()
-        env = {**os.environ, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home),
+        (Path(temporary) / 'copilot').mkdir(exist_ok=True); (Path(temporary) / 'grok').mkdir(exist_ok=True)
+        env = {**isolated, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home),
                'COPILOT_HOME': str(Path(temporary) / 'copilot'), 'GROK_HOME': str(Path(temporary) / 'grok')}
         result = subprocess.run([str(cli), 'setup', '--socket', path, '--no-launch'], capture_output=True, text=True, timeout=10, env=env)
         assert result.returncode == 0, result
@@ -383,7 +324,7 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         only_claude = Path(temporary) / 'home2'
         (only_claude / '.claude').mkdir(parents=True)
         result = subprocess.run([str(cli), 'setup', '--socket', path, '--no-launch'], capture_output=True, text=True, timeout=10,
-                                env={**os.environ, 'HOME': str(only_claude), 'CFFIXED_USER_HOME': str(only_claude),
+                                env={**isolated, 'HOME': str(only_claude), 'CFFIXED_USER_HOME': str(only_claude),
                                      'COPILOT_HOME': str(only_claude / '.copilot'), 'GROK_HOME': str(only_claude / '.grok')})
         assert result.returncode == 0 and 'Codex' not in result.stdout and not (only_claude / '.codex').exists(), result
         print('PASS setup: connects the agents it finds, leaves others alone', flush=True)

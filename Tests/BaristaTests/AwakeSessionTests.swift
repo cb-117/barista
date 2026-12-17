@@ -333,6 +333,16 @@ struct SessionChecks {
         activePingChecks()
         scheduledSessionChecks()
         scheduleChecks()
+        try widgetSnapshotChecks()
+        linkChecks()
+        metricsChecks()
+        try newAgentHookChecks()
+        try promptChecks()
+        advisorChecks()
+        reminderChecks()
+        try workspaceChecks()
+        try companionChecks()
+        try mcpConfigChecks()
         if CommandLine.arguments.contains("--power") {
             try checkNativePowerAssertions()
         }

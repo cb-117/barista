@@ -1,0 +1,126 @@
+# Generates BaristaPhone.xcodeproj (git-ignored): `xcodegen generate --spec mobile/ios/project.yml`.
+# The iPhone companion, its widgets, and the Apple Watch app. They share models with the Mac app
+# through the BaristaShared library, and the phone shares its last status with its widgets through
+# an App Group (BARISTA_PHONE_APP_GROUP; set the same entitlement on the app and extension).
+name: BaristaPhone
+options:
+  deploymentTarget:
+    iOS: "18.0"
+    watchOS: "11.0"
+packages:
+  Barista:
+    path: ../..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
+    GENERATE_INFOPLIST_FILE: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    BARISTA_PHONE_APP_GROUP: ""
+    BARISTA_APNS: development
+targets:
+  BaristaPhone:
+    type: application
+    platform: iOS
+    sources: [Sources, Shared]
+    dependencies:
+      - package: Barista
+        product: BaristaShared
+      - target: BaristaPhoneWidgets
+      - target: BaristaWatch
+    entitlements:
+      path: Generated/Phone.entitlements
+      properties:
+        aps-environment: $(BARISTA_APNS)
+        com.apple.security.application-groups: ["$(BARISTA_PHONE_APP_GROUP)"]
+    info:
+      path: Generated/Phone-Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDisplayName: Barista
+        UILaunchScreen: {}
+        NSSupportsLiveActivities: true
+        UIBackgroundModes: [remote-notification]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSFaceIDUsageDescription: Authenticate before changing awake sessions on a paired computer.
+        NSCameraUsageDescription: Barista scans the pairing code your computer shows.
+        BaristaAppGroup: $(BARISTA_PHONE_APP_GROUP)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.connorbescos.barista.phone
+  BaristaPhoneWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [Widgets, Shared]
+    dependencies:
+      - package: Barista
+        product: BaristaShared
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    entitlements:
+      path: Generated/Widgets.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(BARISTA_PHONE_APP_GROUP)"]
+    info:
+      path: Generated/Widgets-Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDisplayName: Barista
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        BaristaAppGroup: $(BARISTA_PHONE_APP_GROUP)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.connorbescos.barista.phone.widgets
+  BaristaWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - Watch
+      - Sources/Companion.swift
+    dependencies:
+      - package: Barista
+        product: BaristaShared
+      - target: BaristaComplication
+    entitlements:
+      path: Generated/Watch.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(BARISTA_PHONE_APP_GROUP)"]
+    info:
+      path: Generated/Watch-Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        BaristaAppGroup: $(BARISTA_PHONE_APP_GROUP)
+        CFBundleDisplayName: Barista
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.connorbescos.barista.phone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.connorbescos.barista.phone.watchkitapp
+  BaristaComplication:
+    type: app-extension
+    platform: watchOS
+    sources: [Complication]
+    dependencies:
+      - package: Barista
+        product: BaristaShared
+    entitlements:
+      path: Generated/Complication.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(BARISTA_PHONE_APP_GROUP)"]
+    info:
+      path: Generated/Complication-Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDisplayName: Barista
+        BaristaAppGroup: $(BARISTA_PHONE_APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.connorbescos.barista.phone.watchkitapp.complication

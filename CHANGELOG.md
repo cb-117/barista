@@ -9,6 +9,34 @@ new version and date, and start a fresh **Unreleased** section above it.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
+**Before connecting agents**, review prompt saving in the Prompts page. Existing hook connections can start saving new submissions locally after updating. MCP clients require separate permission to read them.
+
+### Added
+- **Widgets in App Group builds.** Small, medium, and large Barista widgets for the desktop and Notification Center (macOS 14 and later): whether your Mac is awake, a live countdown, what's keeping it awake, and your Claude and ChatGPT limits. Buttons start a 1-hour timer or stop yours. The widget only reads a small status file; the app does the work.
+- **One Barista window.** Dashboard, Limits, Projects, History, and every setting live in one window with a sidebar that can shrink to icons. Barista shows in the Dock only while it's open. Open it from the panel, the right-click menu, by opening Barista again from Finder or Spotlight, or with the global shortcut plus D.
+- **Dashboard and Activity.** Customize sections, inspect active work and compare usage across agents, models, projects and dates. Select a day to see its activity. Search pages, projects and commands with Command-K.
+- **Limits and Spend.** See plan forecasts and estimated API costs. Shared Mac reports use the selected data and anonymous project labels by default.
+- **Prompts.** Connected hooks save prompts locally by default. Turn off individual sources in Agents or Prompts. The Mac list loads 100 rows at a time. Clearing Barista’s copies requires confirmation.
+- **Accounts.** Sign in through Claude Code or use a separate ChatGPT profile managed by Codex. Following the existing Codex login is optional. Mac account nicknames stay local.
+- **MCP.** Configure system, usage, prompt and session permissions independently. Prompt reads start off. Each connection controls its own sessions.
+- **Windows and Linux.** Explore sessions, agents, machine health and usage with the desktop dashboard. Browser views are read-only.
+- **GitHub Copilot CLI and Grok Build.** Connect them in Agents. Grok also runs Claude Code's hooks, so Barista counts a Grok session once.
+- **Schedule presets.** Workdays 8–5, every day 9–6, overnight, weekends, or always on, in one click.
+- **Appearance.** System, Light, or Dark in General.
+- **Control Center control** (macOS 26 in App Group builds) to keep your Mac awake for an hour or stop.
+- **iPhone, widgets and Apple Watch (source preview).** Pair through an opt-in encrypted relay. Self-hosting and local testing instructions are in the relay guide. No production service is configured.
+- **Notifications.** Choose timer reminders, completed agent tasks, workload warnings and quiet hours. Extend a timer or mute alerts from a notification.
+- **Links.** `barista://start?minutes=N`, `barista://stop`, `barista://panel`, `barista://usage`, `barista://settings`, and `barista://dashboard`, for Shortcuts and scripts.
+
+### Changed
+- **Settings.** General, Phone, Updates and About stay inside the main window.
+- **Connections.** Manage hooks, MCP and diagnostics in Agents. Automatic setup skips Cursor. Existing records and explicit uninstall commands remain available.
+- **Clearer right-click menu.** Section headers, symbols, and items that say what they do. Each task shows what it is, and number keys pick a timer.
+- **Menu bar.** Click the cup for the panel or hold it to toggle your timer. Choose a compact layout and show time, agent count or plan usage beside the cup.
+- **New icon** on Mac, Windows, and Linux: the menu-bar cup, large, in cream on a warm tile.
+
 ## [0.1.4] - 2026-12-13
 
 - Fixed a regression on Mac, Windows, and Linux where Claude Code could fail to keep the computer awake when launched from a different Grok session. Grok’s own hooks still avoid duplicate sessions.

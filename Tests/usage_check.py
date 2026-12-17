@@ -7,8 +7,6 @@
 import argparse
 import datetime
 import glob
-import http.server
-import threading
 import time
 import json
 import os
@@ -226,103 +224,11 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
     shutil.copy(app / 'plan-usage-history.json', stale_data / 'claude-app' / 'plan-usage-history.json')
     assert not report(stale_home, stale_data)['limits'][0]['available'], 'a Claude app snapshot older than an hour is ignored'
 
-    # Your Claude account, through a local stand-in for Anthropic's usage endpoint.
-    served = {'count': 0, 'status': 200, 'auth': None, 'beta': None}
-    account_reply = json.loads((FIXTURE / 'claude-account-usage.json').read_text())
-    for obj in [account_reply, account_reply['limits'][0], account_reply['limits'][2]['scope']['model'], account_reply['spend']['used']]:
-        obj['account_metadata'] = 'private-test-marker'
-    body = json.dumps(account_reply).encode()
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path == '/elsewhere':
-                # Where the 302 below points. Answers with good limits, so a client that followed the
-                # redirect would succeed, and be caught.
-                served['followed'] = served.get('followed', 0) + 1
-                self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()
-                self.wfile.write(body)
-                return
-            served['count'] += 1
-            served['auth'] = self.headers.get('Authorization'); served['beta'] = self.headers.get('anthropic-beta')
-            self.send_response(served['status']); self.send_header('Content-Type', 'application/json')
-            if served['status'] == 302:
-                self.send_header('Location', '/elsewhere')
-            self.end_headers()
-            self.wfile.write(body if served['status'] == 200 else b'{"error":"nope"}')
-        def log_message(self, *args): pass
-    server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    credentials = temporary / 'credentials.json'
-    def write_credentials(expires_ms):
-        credentials.write_text(json.dumps({'claudeAiOauth': {'accessToken': 'test-token-123', 'refreshToken': 'refresh-xyz', 'expiresAt': expires_ms}}))
-    account_env = {'BARISTA_CLAUDE_CREDENTIALS': str(credentials), 'BARISTA_CLAUDE_USAGE_URL': f'http://127.0.0.1:{server.server_port}/api/oauth/usage'}
-    write_credentials(int((time.time() + 3600) * 1000))
-    # A user's ~/.curlrc must never apply (it could trace headers or add URLs).
-    (home / '.curlrc').write_text(f'trace-ascii = "{temporary / "curl-trace.txt"}"\n')
-    result = json.loads(run(home, data, 'limits', 'refresh', '--json', extra=account_env).stdout)
-    assert result['ok'] is True and result['message'] == 'Claude account limits updated.', result
-    assert not (temporary / 'curl-trace.txt').exists(), '~/.curlrc was used'
-    (home / '.curlrc').unlink()
-    assert served['count'] == 1 and served['auth'] == 'Bearer test-token-123' and served['beta'] == 'oauth-2025-04-20', served
-    saved = (data / 'claude-account-limits.json').read_text()
-    assert 'test-token-123' not in saved and 'refresh-xyz' not in saved, 'the token is never written'
-    assert 'private-test-marker' not in saved, 'only displayed limit and spend fields are saved'
-    invalid = json.loads(credentials.read_text())
-    invalid['claudeAiOauth']['accessToken'] = 'invalid\nvalue'
-    credentials.write_text(json.dumps(invalid))
-    assert json.loads(run(home, data, 'limits', 'refresh', '--json', extra=account_env, ok=False).stdout)['ok'] is False
-    assert served['count'] == 1, 'malformed credentials must be rejected before the request'
-    claude = report(home, data)['limits'][0]
-    windows = {w['id']: w for w in claude['windows']}
-    assert claude['source'] == 'Claude account' and claude['available'], claude
-    # Window ids stay the same as 0.0.8's status-line ids, so scripts keep working.
-    assert windows['five_hour']['label'] == 'Session' and windows['five_hour']['usedPercent'] == 24 and windows['five_hour']['windowMinutes'] == 300, windows
-    assert windows['seven_day']['label'] == 'Weekly' and windows['seven_day']['usedPercent'] == 8 and windows['seven_day']['resetsAt'].startswith('2100-01-08'), windows
-    assert windows['seven_day_fable']['label'] == 'Weekly · Fable' and windows['seven_day_fable']['usedPercent'] == 0, windows
-    text = run(home, data, 'usage', '--period', 'today').stdout
-    assert 'Extra usage 5% ($12.50 of $250.00)' in text, text
-    assert windows['extra_usage']['usedUSD'] == 12.5 and windows['extra_usage']['limitUSD'] == 250 and windows['extra_usage']['usedPercent'] == 5, windows
-    # An expired login is never used (or refreshed); a failed request keeps the last good result.
-    write_credentials(int((time.time() - 60) * 1000))
-    expired = json.loads(run(home, data, 'limits', 'refresh', '--json', extra=account_env, ok=False).stdout)
-    assert expired['ok'] is False and 'expired' in expired['message'], expired
-    assert served['count'] == 1, 'an expired token must not be sent'
-    write_credentials(int((time.time() + 3600) * 1000)); served['status'] = 500
-    run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
-    assert served['count'] == 2 and report(home, data)['limits'][0]['source'] == 'Claude account', 'errors keep the previous result'
-    served['status'] = 302
-    run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
-    assert served['count'] == 3 and 'followed' not in served, f'a redirect is never followed: {served}'
-    assert report(home, data)['limits'][0]['source'] == 'Claude account', 'redirects are refused and keep the previous result'
-    # The endpoint override only applies together with a test credentials file.
-    no_creds = {'BARISTA_CLAUDE_USAGE_URL': account_env['BARISTA_CLAUDE_USAGE_URL'], 'BARISTA_CLAUDE_CREDENTIALS': ''}
-    before = served['count']
-    if sys.platform != 'darwin':  # On macOS this would read the real Keychain.
-        override_home = temporary / 'override-home'
-        (override_home / '.claude').mkdir(parents=True)
-        (override_home / '.claude' / '.credentials.json').write_text(credentials.read_text())
-        run(override_home, data, 'limits', 'refresh', extra=no_creds, ok=False)
-        assert served['count'] == before, 'without a test credentials file the override is ignored'
-    saved_path = data / 'claude-account-limits.json'
-    # Older builds saved the full response. Both readers still recognize its fallback windows.
-    legacy = {'five_hour': {'utilization': 33, 'account_metadata': 'private-test-marker'},
-              'seven_day': {'utilization': 14}, 'spend': {'enabled': False, 'note': 'private-test-marker'}}
-    saved_path.write_text(json.dumps({'observedAt': json.loads(saved)['observedAt'], 'usage': legacy}))
-    def legacy_windows():
-        return [(w['id'], w['usedPercent']) for w in report(home, data)['limits'][0]['windows']]
-    assert legacy_windows() == [('five_hour', 33), ('seven_day', 14)]
-    body = json.dumps(legacy).encode()
-    served['status'] = 200
-    run(home, data, 'limits', 'refresh', extra=account_env)
-    assert json.loads(saved_path.read_text())['usage'] == {'five_hour': {'utilization': 33}, 'seven_day': {'utilization': 14}}
-    assert legacy_windows() == [('five_hour', 33), ('seven_day', 14)]
-    # Account results older than an hour are not shown.
-    saved_json = json.loads(saved_path.read_text())
-    saved_json['observedAt'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
-    saved_path.write_text(json.dumps(saved_json))
-    assert report(home, data)['limits'][0]['source'] != 'Claude account', 'stale account results are ignored'
-    assert json.loads(credentials.read_text())['claudeAiOauth']['refreshToken'] == 'refresh-xyz', 'the login is never modified'
-    server.shutdown()
-    print('PASS limits: Codex windows, plan and credits; Claude status line, reset windows, Claude app fallback (stale ignored); Claude account fetch, never sends an expired token, keeps results on errors', flush=True)
+    # Refresh reads only the limits provided by Claude Code, without a subscription token.
+    reply = json.loads(run(home, data, 'limits', 'refresh', '--json').stdout)
+    assert reply['ok'] and 'Claude Code' in reply['message'], reply
+    assert not (data / 'claude-account-limits.json').exists()
+    print('PASS limits: Codex windows, Claude status line, reset windows and stale app fallback', flush=True)
 
     # Pace: where even use would put each window, the projection at its reset, and when it runs out.
     def claude_windows(used5, left5, used7, left7):
@@ -381,101 +287,45 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
     profile.unlink()
     print('PASS Claude plan name: from the local profile, by organization type and rate-limit tier', flush=True)
 
-    # Your ChatGPT account, through a local stand-in for ChatGPT's usage endpoint.
-    import base64
-    def jwt(exp):
-        part = lambda value: base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip('=')
-        return f"{part({'alg': 'none'})}.{part({'exp': exp, 'sub': 'user-123'})}.signature"
-    chatgpt = {'count': 0, 'status': 200, 'auth': None, 'account': None, 'agent': None,
-               'body': (FIXTURE / 'codex-account-usage.json').read_bytes()}
-    class ChatGPT(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path == '/elsewhere':
-                # Where the 302 below points: good limits, so following the redirect would succeed.
-                chatgpt['followed'] = chatgpt.get('followed', 0) + 1
-                self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()
-                self.wfile.write(json.dumps({'plan_type': 'followed', 'rate_limit': {'primary_window': {'used_percent': 1, 'limit_window_seconds': 18000, 'reset_at': 4102444800}}}).encode())
-                return
-            chatgpt['count'] += 1
-            chatgpt['auth'] = self.headers.get('Authorization'); chatgpt['account'] = self.headers.get('ChatGPT-Account-Id')
-            chatgpt['agent'] = self.headers.get('User-Agent')
-            self.send_response(chatgpt['status']); self.send_header('Content-Type', 'application/json')
-            if chatgpt['status'] == 302:
-                self.send_header('Location', '/elsewhere')
-            self.end_headers()
-            self.wfile.write(chatgpt['body'] if chatgpt['status'] == 200 else b'{"error":"nope"}')
-        def log_message(self, *args): pass
-    chatgpt_server = http.server.HTTPServer(('127.0.0.1', 0), ChatGPT)
-    threading.Thread(target=chatgpt_server.serve_forever, daemon=True).start()
-    codex_auth = temporary / 'codex-auth.json'
-    def write_codex_auth(token, account='acct-1'):
-        tokens = {'id_token': 'id-secret', 'access_token': token, 'refresh_token': 'refresh-abc'}
-        if account:
-            tokens['account_id'] = account
-        codex_auth.write_text(json.dumps({'auth_mode': 'chatgpt', 'OPENAI_API_KEY': None, 'tokens': tokens}))
-    codex_env = {'BARISTA_CODEX_AUTH': str(codex_auth), 'BARISTA_CODEX_USAGE_URL': f'http://127.0.0.1:{chatgpt_server.server_port}/backend-api/wham/usage'}
-    def refresh_codex(ok=True):
-        return json.loads(run(home, data, 'limits', 'refresh', '--agent', 'codex', '--json', extra=codex_env, ok=ok).stdout)
-    token = jwt(int(time.time()) + 3600)
-    write_codex_auth(token)
-    result = refresh_codex()
-    assert result == {'ok': True, 'message': 'ChatGPT account limits updated.'}, result
-    assert chatgpt['count'] == 1 and chatgpt['auth'] == f'Bearer {token}' and chatgpt['account'] == 'acct-1', chatgpt
-    assert chatgpt['agent'].startswith('Barista/'), chatgpt['agent']
-    saved_path = data / 'codex-account-limits.json'
-    saved = saved_path.read_text()
-    for secret in (token, 'refresh-abc', 'id-secret', 'someone@example.com', 'user-123', 'acct-1'):
-        assert secret not in saved, f'{secret} must never be written'
-    assert sorted(json.loads(saved)['usage']) == ['credits', 'plan_type', 'rate_limit'], saved
-    codex = report(home, data)['limits'][1]
-    windows = {w['id']: w for w in codex['windows']}
-    assert codex['source'] == 'ChatGPT account' and codex['available'] and codex['plan'] == 'plus', codex
-    assert codex['credits'] == {'balance': '1200.0000000000', 'unlimited': False}, codex
-    assert windows['primary']['label'] == '5-hour' and windows['primary']['usedPercent'] == 20 and windows['primary']['windowMinutes'] == 300, windows
-    assert windows['primary']['resetsAt'] == '2100-01-01T00:00:00Z' and not windows['primary']['reset'], windows
-    assert windows['secondary']['label'] == 'Weekly' and windows['secondary']['usedPercent'] == 41.5 and windows['secondary']['windowMinutes'] == 10080, windows
-    assert windows['secondary']['resetsAt'].startswith('2100-01-02'), windows
-    text = run(home, data, 'usage').stdout
-    assert '5-hour 20%' in text and 'Weekly 42%' in text, text
-    # A plan with one window and no credits, as ChatGPT reports it.
-    chatgpt['body'] = json.dumps({'plan_type': 'prolite', 'email': 'someone@example.com', 'rate_limit': {
-        'primary_window': {'used_percent': 7, 'limit_window_seconds': 604800, 'reset_at': 4102444800}, 'secondary_window': None}}).encode()
-    write_codex_auth('opaque-token', account=None)
-    assert refresh_codex()['ok'] and chatgpt['auth'] == 'Bearer opaque-token' and chatgpt['account'] is None, 'a token with no readable expiry is sent as it is'
-    codex = report(home, data)['limits'][1]
-    assert [w['id'] for w in codex['windows']] == ['primary'] and codex['windows'][0]['label'] == 'Weekly' and codex['credits'] is None, codex
-    assert codex['plan'] == 'prolite' and codex['source'] == 'ChatGPT account', codex
-    # An expired login is never sent (or refreshed); failures keep the last good result.
-    before = chatgpt['count']
-    write_codex_auth(jwt(int(time.time()) - 60))
-    expired = refresh_codex(ok=False)
-    assert expired['ok'] is False and 'expired' in expired['message'] and chatgpt['count'] == before, (expired, chatgpt)
-    write_codex_auth(token); chatgpt['status'] = 500
-    assert refresh_codex(ok=False)['message'] == 'ChatGPT replied 500.'
-    assert chatgpt['count'] == before + 1 and report(home, data)['limits'][1]['source'] == 'ChatGPT account', 'errors keep the previous result'
-    chatgpt['status'] = 302
-    assert not refresh_codex(ok=False)['ok']
-    assert chatgpt['count'] == before + 2 and 'followed' not in chatgpt, f'a redirect is never followed: {chatgpt}'
-    assert report(home, data)['limits'][1]['plan'] == 'prolite', 'redirects are refused and keep the previous result'
-    # No ChatGPT sign-in (an API key only), and the override without a test login file.
-    codex_auth.write_text(json.dumps({'auth_mode': 'apikey', 'OPENAI_API_KEY': 'sk-test', 'tokens': None}))
-    missing = refresh_codex(ok=False)
-    assert missing['message'] == 'No Codex login found.', missing
-    before = chatgpt['count']
-    run(home, data, 'limits', 'refresh', '--agent', 'codex', extra={'BARISTA_CODEX_USAGE_URL': codex_env['BARISTA_CODEX_USAGE_URL'], 'BARISTA_CODEX_AUTH': ''}, ok=False)
-    assert chatgpt['count'] == before, 'without a test login file the override is ignored (the fixture home has no Codex login)'
-    # Plain `limits refresh` still means Claude.
-    write_credentials(int((time.time() - 60) * 1000))
-    for agent in ([], ['--agent', 'claude']):
-        assert 'Claude Code' in json.loads(run(home, data, 'limits', 'refresh', *agent, '--json', extra=account_env, ok=False).stdout)['message']
-    run(home, data, 'limits', 'refresh', '--agent', 'cursor', ok=False)
-    # Account results older than an hour are not shown: Codex's logs take over again.
-    saved_json = json.loads(saved_path.read_text())
-    saved_json['observedAt'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
-    saved_path.write_text(json.dumps(saved_json))
-    assert report(home, data)['limits'][1]['source'] == 'Codex', 'stale account results are ignored'
-    chatgpt_server.shutdown()
-    print('PASS ChatGPT account: live limits, plan and credits; only limits are saved; never sends an expired token; keeps results on errors', flush=True)
+    # A synthetic provider exercises the documented stdio protocol, with no account or network.
+    if os.name != 'nt':
+        tools = temporary / 'provider'
+        tools.mkdir()
+        provider = tools / 'codex'
+        provider.write_text("""#!/usr/bin/env python3
+import json, sys, os
+assert 'app-server' in sys.argv
+assert os.environ['CODEX_HOME'].endswith('codex-profile')
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request: continue
+    result = {}
+    if request['method'] == 'account/rateLimits/read':
+        result = {'rateLimits': {'primary': {'usedPercent': 31, 'windowDurationMins': 300, 'resetsAt': 4102444800},
+                                 'planType': 'plus', 'account': 'private-test-marker'}}
+    print(json.dumps({'id': request['id'], 'result': result}), flush=True)
+""")
+        provider.chmod(0o700)
+        provider_env = {'PATH': str(tools) + os.pathsep + os.environ['PATH']}
+        refreshed = run(home, data, 'limits', 'refresh', '--agent', 'codex', '--json', extra=provider_env)
+        assert json.loads(refreshed.stdout)['ok']
+        saved_path = data / 'codex-account-limits.json'
+        assert 'private-test-marker' not in saved_path.read_text()
+        codex = report(home, data)['limits'][1]
+        assert codex['source'] == 'ChatGPT account' and codex['windows'][0]['usedPercent'] == 31, codex
+        provider.write_text('#!/bin/sh\nexit 1\n')
+        run(home, data, 'limits', 'refresh', '--agent', 'codex', '--json', extra=provider_env, ok=False)
+        assert report(home, data)['limits'][1]['source'] == 'ChatGPT account'
+        isolated = json.loads(saved_path.read_text())
+        isolated['observedAt'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=30)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        saved_path.write_text(json.dumps(isolated))
+        assert report(home, data)['limits'][1]['source'] == 'ChatGPT account'
+        isolated['observedAt'] = '2000-01-01T00:00:00Z'
+        saved_path.write_text(json.dumps(isolated))
+        assert not report(home, data)['limits'][1]['available']
+        saved_path.unlink()
+        assert report(home, data)['limits'][1]['source'] == 'Codex'
+        print('PASS isolated app server, data minimization, refresh failure and log fallback', flush=True)
 
     # The partial last line is finished later: it counts once, on the next run.
     claude_log = home / '.claude' / 'projects' / '-tmp-proj' / 'claude-s2.jsonl'
@@ -663,8 +513,10 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
         print('All usage checks passed.', flush=True)
         raise SystemExit(0)
     (empty / '.cursor').mkdir()
+    (empty / '.grok').mkdir(exist_ok=True)
     setup = run(empty, fresh, 'setup', '--socket', str(temporary / 'none' / 'control.sock'), '--no-launch', ok=False)
-    assert 'Connected Cursor' in setup.stdout, setup
-    assert (empty / '.cursor' / 'hooks.json').exists()
-    print('PASS Cursor hook installer: preserves other hooks, idempotent, clean uninstall, setup finds Cursor', flush=True)
+    assert 'Connected Grok Build' in setup.stdout and 'Connected Cursor' not in setup.stdout, setup
+    assert (empty / '.grok' / 'hooks' / 'barista.json').exists()
+    assert not (empty / '.cursor' / 'hooks.json').exists()
+    print('PASS Cursor hook installer: preserves other hooks, idempotent, clean uninstall, setup connects Grok Build and skips legacy Cursor', flush=True)
     print('All usage checks passed.', flush=True)

@@ -1,0 +1,39 @@
+# Generates BaristaWidgets.xcodeproj (git-ignored) with `xcodegen generate --spec Widgets/project.yml`.
+# Only the WidgetKit extension lives here; the app, CLI and launcher stay SwiftPM targets.
+# scripts/build-app.sh builds this unsigned and signs it into Barista.app/Contents/PlugIns.
+name: BaristaWidgets
+options:
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  Barista:
+    path: ..
+targets:
+  BaristaWidgets:
+    type: app-extension
+    platform: macOS
+    sources: [Sources]
+    dependencies:
+      - package: Barista
+        product: BaristaCore
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDisplayName: Barista
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        BaristaAppGroup: $(BARISTA_APP_GROUP)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BARISTA_BUNDLE_ID).widgets
+        BARISTA_BUNDLE_ID: com.connorbescos.barista
+        BARISTA_APP_GROUP: ""
+        SWIFT_VERSION: "6.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        GENERATE_INFOPLIST_FILE: "NO"

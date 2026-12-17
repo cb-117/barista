@@ -1,8 +1,10 @@
 //! Token and session usage for Claude Code, Codex, and Cursor, read from files on this computer.
 //! The specification is docs/USAGE.md; the Swift app implements the same rules.
+mod desktop;
 use crate::hooks::write_atomically;
 use crate::models::{format_date, now, parse_date, to_json, VERSION};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
+pub use desktop::desktop_index;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -812,18 +814,14 @@ fn collect_in(directory: &Path) -> Snapshot {
         .values()
         .filter_map(|f| f.limits.clone())
         .max_by(|a, b| a.observed_at.total_cmp(&b.observed_at));
-    let (codex_limits, codex_from_account) = newest_codex_limits(crate::codex_account::read(directory, now()), logged);
+    let (codex_limits, codex_from_account) = crate::codex_account::selected(directory, now(), logged);
     Snapshot {
         entries,
         activity,
         cursor: read_cursor(directory),
         codex_limits,
         codex_from_account,
-        claude_limits: newest_claude_limits([
-            crate::claude_account::read(directory, now()),
-            read_claude_status_limits(directory),
-            read_claude_app_limits(now()),
-        ]),
+        claude_limits: newest_claude_limits([read_claude_status_limits(directory), read_claude_app_limits(now())]),
         claude_plan: read_claude_plan(),
     }
 }
@@ -840,7 +838,7 @@ pub fn record_claude_limits(rate_limits: &Value) {
     let _ = write_atomically(&directory.join(CLAUDE_LIMITS_FILE), to_json(&record).as_bytes());
 }
 
-fn read_claude_status_limits(directory: &Path) -> Option<ClaudeLimits> {
+pub(crate) fn read_claude_status_limits(directory: &Path) -> Option<ClaudeLimits> {
     let value: Value = serde_json::from_slice(&fs::read(directory.join(CLAUDE_LIMITS_FILE)).ok()?).ok()?;
     let observed_at = value.get("observedAt").and_then(Value::as_str).and_then(parse_date)?;
     let rate_limits = value.get("rateLimits").filter(|l| l.is_object())?.clone();
@@ -1281,6 +1279,13 @@ fn period_json(snapshot: &Snapshot, period: Period, start: Option<f64>, roots: &
                 .or_default()
                 .add_tokens(&entry.model, &entry.session, &entry.counts);
         }
+        let spans = snapshot
+            .activity
+            .iter()
+            .filter(|row| row.agent == agent)
+            .flat_map(|row| row.runs.iter().copied())
+            .collect();
+        total.active = clipped_seconds(&joined(spans), start.map(|s| s.floor() as i64), now.floor() as i64) as f64;
         let mut value = total.json(("agent", json!(agent)), false);
         value["name"] = json!(name);
         value["models"] = Value::Array(sorted_models(models, false));

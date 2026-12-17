@@ -177,7 +177,11 @@ fn event_loop(app: Shared, server: ControlServer, background: bool, mut wait: im
             {
                 let argument = id.split_once(':').map(|(_, argument)| argument).unwrap_or("");
                 // A period (from the panel's Usage view) opens Projects on that period.
-                let view = if argument == "history" { "history" } else { "projects" };
+                let view = match argument {
+                    "history" => "history",
+                    "projects" => "projects",
+                    _ => "dashboard",
+                };
                 let period = barista_core::usage::Period::parse(argument);
                 if let Some(panel) = &panel {
                     panel.hide();
