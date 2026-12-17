@@ -98,7 +98,7 @@ struct DashboardView: View {
                 HStack {
                     Text(manual.expiresAt == nil ? "Until stopped" : session.menuBarCountdown).font(.title3.bold()).monospacedDigit()
                     Spacer()
-                    if manual.expiresAt != nil { Button("+1 hour") { session.addTime(3600) } }
+                    if manual.expiresAt != nil { Button("+1 hour") { session.addTime(3600) }.disabled(!session.canAddTime(3600)) }
                     Button("Stop my timer") { session.stopManual() }.buttonStyle(.borderedProminent)
                 }
             } else {
