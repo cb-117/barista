@@ -37,6 +37,17 @@ new version and date, and start a fresh **Unreleased** section above it.
 - **Menu bar.** Click the cup for the panel or hold it to toggle your timer. Choose a compact layout and show time, agent count or plan usage beside the cup.
 - **New icon** on Mac, Windows, and Linux: the menu-bar cup, large, in cream on a warm tile.
 
+## [0.1.4] - 2026-12-13
+
+- Fixed a regression on Mac, Windows, and Linux where Claude Code could fail to keep the computer awake when launched from a different Grok session. Grok’s own hooks still avoid duplicate sessions.
+
+## [0.1.3] - 2026-12-13
+
+- Manage sessions, usage, and settings together in the Mac dashboard, Windows panel, or Linux tray.
+- Schedule awake hours on Mac, Windows, and Linux. Choose workdays, every day, overnight, weekends, or always on. Customize each rule and stop scheduled hours to pause until the current stretch ends.
+- Connect GitHub Copilot CLI and Grok Build in Settings or with `barista setup` to keep the computer awake while they work. Barista discards prompt text.
+- Add an hour to a running timer, disable extensions beyond 24 hours, and explain battery protection in the quick menu. Use 1, 2, 3 or 0 in supported menus for 15 minutes, 1 hour, 4 hours or until stopped.
+
 ## [0.1.2] - 2026-11-25
 
 - **Automatic Mac and Windows updates.** With update checks enabled, Barista 0.1.2 installs future stable releases once they are 24 hours old. It verifies the download and relaunches with active sessions intact. Windows keeps per-user, all-users, and portable installs in place. All-users upgrades may ask for administrator approval. Install 0.1.2 using your existing update flow to receive future automatic updates.

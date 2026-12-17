@@ -353,7 +353,9 @@ impl App {
         if !self.prefs.agent_access {
             return ControlReply::failure("Local agent access is disabled in Barista Settings.");
         }
-        self.session.handle(request)
+        let reply = self.session.handle(request);
+        self.tick_schedule();
+        reply
     }
 
     pub fn shutdown(&mut self) {

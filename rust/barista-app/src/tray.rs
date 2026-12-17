@@ -8,6 +8,17 @@ use barista_core::control::ControlServer;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+// The tray host handles these keys while its menu is open.
+fn timer_key(id: &str) -> Option<&'static str> {
+    match id {
+        "start:900" => Some("1"),
+        "start:3600" => Some("2"),
+        "start:14400" => Some("3"),
+        "start:forever" => Some("0"),
+        _ => None,
+    }
+}
+
 /// What the platform's tray reports to the loop.
 pub enum UserEvent {
     /// A menu entry (or the Windows panel) chose a command for `menu::handle`. Ids starting with
@@ -374,7 +385,13 @@ mod backend {
     fn append(entries: &[Entry], add: &mut dyn FnMut(&dyn IsMenuItem)) {
         for entry in entries {
             match entry {
-                Entry::Item { id, text, enabled } => add(&MenuItem::with_id(id.as_str(), escape(text), *enabled, None)),
+                Entry::Item { id, text, enabled } => {
+                    let mut label = escape(text);
+                    if let Some(key) = super::timer_key(id) {
+                        label.push_str(&format!("  (&{key})"));
+                    }
+                    add(&MenuItem::with_id(id.as_str(), label, *enabled, None));
+                }
                 Entry::Check { id, text, checked } => add(&CheckMenuItem::with_id(id.as_str(), escape(text), true, *checked, None)),
                 Entry::Label(text) => add(&MenuItem::new(escape(text), false, None)),
                 Entry::Separator => add(&PredefinedMenuItem::separator()),
@@ -510,6 +527,7 @@ mod backend {
                 Entry::Item { id, text, enabled } => {
                     let id = id.clone();
                     StandardItem {
+                        shortcut: super::timer_key(&id).map(|key| vec![vec![key.to_owned()]]).unwrap_or_default(),
                         label: text.clone(),
                         enabled: *enabled,
                         activate: Box::new(move |cup: &mut Cup| {

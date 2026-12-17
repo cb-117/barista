@@ -254,14 +254,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let item, let button = item.button else { return }
         popover.performClose(nil)
         let session = runtime.session
+        session.refresh()
         let menu = NSMenu()
         menu.autoenablesItems = false
 
         if let manual = session.manualSession {
             menu.addItem(header(manual.expiresAt == nil ? "Your timer · Until you stop it" : "Your timer · \(session.menuBarCountdown) left"))
             if manual.expiresAt != nil {
-                menu.addItem(action("Add 15 Minutes", symbol: "plus.circle") { session.addTime(900) })
-                menu.addItem(action("Add 1 Hour", symbol: "plus.circle") { session.addTime(3600) })
+                for (title, seconds) in [("Add 15 Minutes", 900.0), ("Add 1 Hour", 3600.0)] {
+                    let add = action(title, symbol: "plus.circle") { session.addTime(seconds) }
+                    add.isEnabled = session.canAddTime(seconds)
+                    menu.addItem(add)
+                }
             }
             menu.addItem(action("Stop Your Timer", symbol: "stop.circle") { session.stopManual() })
         } else {

@@ -255,8 +255,8 @@ struct CoffeePopover: View {
             }.padding(.vertical, 4)
             if manual.expiresAt != nil {
                 HStack {
-                    pill("+15 min") { session.addTime(900) }
-                    pill("+1 hour") { session.addTime(3600) }
+                    pill("+15 min") { session.addTime(900) }.disabled(!session.canAddTime(900))
+                    pill("+1 hour") { session.addTime(3600) }.disabled(!session.canAddTime(3600))
                 }
             }
         } else {

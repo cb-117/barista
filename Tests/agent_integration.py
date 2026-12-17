@@ -4,6 +4,7 @@ import argparse
 import mcp_contract
 import json
 import os
+import shlex
 from pathlib import Path
 import socket
 import subprocess
@@ -288,20 +289,43 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         print('PASS Codex hooks: installer, separate sessions, JSON Stop reply, silent prompt hook, clean disconnect', flush=True)
 
         mcp_contract.hooks(cli, path, invoke, isolated)
+        # 0.1.4: a Claude hook steps aside only for its own Grok session, not for Claude started inside Grok.
+        def claude_in_grok(event, **environment):
+            payload = {'session_id': 'shared', 'hook_event_name': event, 'cwd': '/tmp/my-project'}
+            result = subprocess.run([str(cli), 'hook', '--socket', path, '--no-launch'], check=True,
+                                    input=json.dumps(payload), capture_output=True, text=True, timeout=10,
+                                    env={**isolated, 'GROK_SESSION_ID': '', 'GROK_HOOK_EVENT': '', **environment})
+            assert result.stdout == result.stderr == ''
+        claude_in_grok('UserPromptSubmit', GROK_SESSION_ID='shared')
+        assert not claude_sessions()
+        claude_in_grok('UserPromptSubmit', GROK_HOOK_EVENT='UserPromptSubmit')
+        assert not claude_sessions()
+        claude_in_grok('UserPromptSubmit', GROK_SESSION_ID='parent')
+        [nested] = claude_sessions()
+        claude_in_grok('PreToolUse', GROK_SESSION_ID='parent', GROK_HOOK_EVENT='UserPromptSubmit')
+        [renewed] = claude_sessions()
+        assert nested['id'] == renewed['id'] and renewed['message'] == 'Working'
+        claude_in_grok('SessionEnd', GROK_SESSION_ID='parent')
+        assert not claude_sessions()
+        print('PASS Claude inside Grok: only the Grok session itself is skipped', flush=True)
 
         # barista setup connects every agent found for this user, then confirms Barista is running.
         home = Path(temporary) / 'home'
         (home / '.claude').mkdir(parents=True); (home / '.codex').mkdir()
-        env = {**isolated, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home)}
+        (Path(temporary) / 'copilot').mkdir(exist_ok=True); (Path(temporary) / 'grok').mkdir(exist_ok=True)
+        env = {**isolated, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home),
+               'COPILOT_HOME': str(Path(temporary) / 'copilot'), 'GROK_HOME': str(Path(temporary) / 'grok')}
         result = subprocess.run([str(cli), 'setup', '--socket', path, '--no-launch'], capture_output=True, text=True, timeout=10, env=env)
         assert result.returncode == 0, result
         assert 'Connected Claude Code' in result.stdout and 'Connected Codex' in result.stdout and '/hooks' in result.stdout, result.stdout
         assert (home / '.claude' / 'settings.json').exists() and (home / '.codex' / 'hooks.json').exists()
+        assert all((Path(temporary) / agent / 'hooks/barista.json').exists() for agent in ('copilot', 'grok'))
         assert json.loads((home / '.claude' / 'settings.json').read_text())['statusLine']['command'].endswith(' statusline'), 'setup adds the limits status line'
         only_claude = Path(temporary) / 'home2'
         (only_claude / '.claude').mkdir(parents=True)
         result = subprocess.run([str(cli), 'setup', '--socket', path, '--no-launch'], capture_output=True, text=True, timeout=10,
-                                env={**isolated, 'HOME': str(only_claude), 'CFFIXED_USER_HOME': str(only_claude)})
+                                env={**isolated, 'HOME': str(only_claude), 'CFFIXED_USER_HOME': str(only_claude),
+                                     'COPILOT_HOME': str(only_claude / '.copilot'), 'GROK_HOME': str(only_claude / '.grok')})
         assert result.returncode == 0 and 'Codex' not in result.stdout and not (only_claude / '.codex').exists(), result
         print('PASS setup: connects the agents it finds, leaves others alone', flush=True)
 

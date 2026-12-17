@@ -290,9 +290,13 @@ impl AwakeSession {
         let Some(id) = self.manual_session().map(|s| s.id.clone()) else {
             return;
         };
-        if let Err(error) = self.extend(&id, seconds) {
-            self.error = Some(error.to_string());
-        }
+        self.error = self.extend(&id, seconds).err().map(|error| error.to_string());
+    }
+
+    pub fn can_add_time(&self, seconds: f64) -> bool {
+        self.manual_session()
+            .and_then(|manual| manual.expires_at)
+            .is_some_and(|expiry| expiry > self.clock && seconds > 0.0 && expiry + seconds - self.clock <= MAX_SECONDS)
     }
 
     pub fn extend(&mut self, id: &str, seconds: f64) -> Result<()> {
@@ -565,7 +569,7 @@ impl AwakeSession {
         }
         self.sessions.retain(|s| !ids.contains(&s.id));
         for lease in finished {
-            if reason == EndReason::Stopped {
+            if matches!(reason, EndReason::Stopped | EndReason::Released) {
                 self.recent_stops.push_front((lease.id.clone(), self.clock));
                 self.recent_stops.truncate(MAX_SESSIONS);
             }
@@ -936,6 +940,15 @@ mod tests {
         session.start(Some(600.0));
         session.add_time(900.0);
         assert_eq!(session.countdown_label(), "25m");
+        session.add_time(86400.0);
+        assert!(session.error.is_some());
+        assert_eq!(session.countdown_label(), "25m");
+        session.add_time(81300.0);
+        assert!(session.error.is_none());
+        assert!(session.can_add_time(3600.0));
+        session.add_time(1.0);
+        assert!(!session.can_add_time(3600.0));
+        assert!(session.can_add_time(900.0));
         harness.advance(1.0);
         session.start(None);
         assert_eq!(session.countdown_label(), "∞");

@@ -99,7 +99,7 @@ pub fn tick(s: &mut AwakeSession, schedule: &mut Schedule) -> bool {
     let mut current = s
         .sessions()
         .iter()
-        .find(|lease| lease.source == SessionSource::Application && lease.title == "Scheduled hours" && lease.process_id.is_none())
+        .find(|lease| lease.source == SessionSource::Application && Some(&lease.id) == previous.as_ref())
         .cloned();
     let end = schedule.active_until(&now);
     if current.is_none() {
@@ -199,6 +199,75 @@ pub fn until(s: &mut AwakeSession, minute: u16) -> Result<()> {
     .map(|_| ())
 }
 
+pub const PRESETS: [&str; 5] = [
+    "Workdays 8–5",
+    "Every day 9–6",
+    "Overnight 10 PM–6 AM",
+    "Weekends 10–4",
+    "Always on",
+];
+
+fn preset(index: usize) -> Option<Rule> {
+    let (days, start, end) = match index {
+        0 => ((2..=6).collect(), 8, 17),
+        1 => ((1..=7).collect(), 9, 18),
+        2 => ((1..=7).collect(), 22, 6),
+        3 => (vec![1, 7], 10, 16),
+        4 => ((1..=7).collect(), 0, 0),
+        _ => return None,
+    };
+    Some(Rule {
+        days,
+        start: start * 60,
+        end: end * 60,
+    })
+}
+
+impl Schedule {
+    /// Both the native tray and the panel use these commands. Only edit the selected rule.
+    pub fn edit(&mut self, action: &str) -> Option<()> {
+        match action {
+            "enabled" => self.enabled = !self.enabled,
+            "resume" => self.paused_until = None,
+            "display" => {
+                self.keep_display_awake = !self.keep_display_awake;
+                return Some(());
+            }
+            "add" => self.rules.push(preset(3)?),
+            _ => {
+                let (index, field) = action.split_once(':')?;
+                let index = index.parse::<usize>().ok()?;
+                if index >= self.rules.len() {
+                    return None;
+                }
+                if field == "remove" && self.rules.len() > 1 {
+                    self.rules.remove(index);
+                } else {
+                    let rule = &mut self.rules[index];
+                    let (field, raw) = field.split_once(':')?;
+                    let n = raw.parse::<u16>().ok()?;
+                    match field {
+                        "preset" => *rule = preset(n.into())?,
+                        "day" if (1..=7).contains(&n) => {
+                            let day = n as u8;
+                            if rule.days.contains(&day) {
+                                rule.days.retain(|d| *d != day);
+                            } else {
+                                rule.days.push(day);
+                            }
+                        }
+                        "start" if n < 1440 => rule.start = n,
+                        "end" if n < 1440 => rule.end = n,
+                        _ => return None,
+                    }
+                }
+            }
+        }
+        self.paused_until = None;
+        Some(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +287,40 @@ mod tests {
             Box::new(|| None),
         )
     }
+    #[test]
+    fn schedule_controls_preserve_other_rules_and_survive_restart() {
+        let mut schedule = Schedule::default();
+        schedule.edit("enabled").unwrap();
+        schedule.edit("add").unwrap();
+        let weekend = schedule.rules[1].clone();
+        for (n, (start, end, days)) in [(480, 1020, 5), (540, 1080, 7), (1320, 360, 7), (600, 960, 2), (0, 0, 7)]
+            .into_iter()
+            .enumerate()
+        {
+            schedule.edit(&format!("0:preset:{n}")).unwrap();
+            let rule = &schedule.rules[0];
+            assert_eq!((rule.start, rule.end, rule.days.len()), (start, end, days));
+        }
+        schedule.edit("0:day:1").unwrap();
+        schedule.edit("0:start:364").unwrap();
+        schedule.edit("0:end:1201").unwrap();
+        assert_eq!(schedule.rules[1], weekend);
+        assert!(!schedule.rules[0].days.contains(&1));
+        assert_eq!(schedule.rules[0].start, 364);
+        assert_eq!(schedule.rules[0].end, 1201);
+        schedule.edit("1:remove").unwrap();
+        schedule.paused_until = Some(12345);
+        schedule.edit("display").unwrap();
+        assert_eq!(schedule.paused_until, Some(12345));
+        let saved = serde_json::to_string(&schedule).unwrap();
+        for invalid in ["0:remove", "0:day:8", "0:start:1440", "0:preset:5", "1:end:20"] {
+            assert_eq!(schedule.edit(invalid), None);
+        }
+        assert_eq!(serde_json::from_str::<Schedule>(&saved).unwrap(), schedule);
+        schedule.edit("resume").unwrap();
+        assert!(schedule.paused_until.is_none());
+    }
+
     #[test]
     fn overnight_and_adjacent_intervals_are_one_window() {
         let mut schedule = Schedule::default();

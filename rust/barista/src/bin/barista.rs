@@ -843,10 +843,10 @@ run renews automatically while its command runs, preserves output/exit code,
 and releases its own session on completion. Other sessions remain active.
 Stopping a session never terminates the underlying command.
 
-setup connects every agent it finds (Claude Code, Codex, Cursor) and starts Barista.
-hooks install connects Claude Code (or Codex with --agent codex, which then asks you to
-trust the hooks once with /hooks, or Cursor with --agent cursor): prompts start a session,
-tool calls renew it, and the session ends when the agent finishes its turn or exits.
+setup connects every agent it finds (Claude Code, Codex, Cursor, GitHub Copilot CLI, Grok Build) and starts Barista.
+hooks install defaults to Claude Code. Use --agent to select another agent.
+In Codex, trust the hooks once with /hooks. Tasks start a session, tool calls renew
+it, and the session ends when the agent finishes or exits. Barista ignores prompt text.
 
 usage reports sessions and tokens for Claude Code and Codex (from their local logs) and
 Cursor turns (recorded by its hooks) for today, this week, and this month, with costs
