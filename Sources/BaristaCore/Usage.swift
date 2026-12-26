@@ -968,7 +968,47 @@ public enum UsageStore {
 
         init() { fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds] }
     }
+
+    // Only handle canonical UTC log timestamps in 2000...2099. Within this
+    // century every fourth year is a leap year, including 2000.
+    private static func utcLogDate(_ bytes: UnsafeBufferPointer<UInt8>) -> Date? {
+        guard bytes.count == 20 || bytes.count == 24,
+              bytes[0] == 50, bytes[1] == 48, // 20
+              bytes[4] == 45, bytes[7] == 45, bytes[10] == 84, // - - T
+              bytes[13] == 58, bytes[16] == 58, bytes.last == 90 else { return nil } // : : Z
+
+        func pair(_ index: Int) -> Int? {
+            let a = bytes[index] &- 48
+            let b = bytes[index + 1] &- 48
+            guard a < 10, b < 10 else { return nil }
+            return Int(a) * 10 + Int(b)
+        }
+        guard let year = pair(2), let month = pair(5), (1...12).contains(month),
+              let day = pair(8), day > 0,
+              let hour = pair(11), hour < 24,
+              let minute = pair(14), minute < 60,
+              let second = pair(17), second < 60 else { return nil }
+
+        var milliseconds = 0
+        if bytes.count == 24 {
+            guard bytes[19] == 46, let prefix = pair(20), (48...57).contains(bytes[22]) else { return nil }
+            milliseconds = prefix * 10 + Int(bytes[22] - 48)
+        }
+
+        let starts = year % 4 == 0
+            ? [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366]
+            : [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365]
+        let dayOfYear = starts[month - 1] + day - 1
+        guard dayOfYear < starts[month] else { return nil }
+        let daysSince2000 = year * 365 + (year + 3) / 4 + dayOfYear
+        let seconds = 946_684_800 + daysSince2000 * 86_400 + hour * 3600 + minute * 60 + second
+        // Match Foundation's rounding before conversion to the Date reference epoch.
+        return Date(timeIntervalSince1970: Double(seconds * 1000 + milliseconds) / 1000)
+    }
+
     static func parseDate(_ text: String) -> Date? {
+        if let date = text.utf8.withContiguousStorageIfAvailable(utcLogDate) ?? nil { return date }
+
         let key = "com.connorbescos.barista.logDateFormatters"
         let local = Thread.current.threadDictionary
         let formats: LogDateFormatters
