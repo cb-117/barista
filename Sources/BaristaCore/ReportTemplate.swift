@@ -452,17 +452,40 @@ function renderBars(period) {
 function renderDaily() {
   const period = basePeriod();
   const card = document.getElementById("daily-card");
-  const projects = (period.projects || []).filter((p) => (p.days || []).some((d) => d.activeSeconds > 0));
-  const dates = [...new Set(projects.flatMap((p) => p.days.filter((d) => d.activeSeconds > 0).map((d) => d.date)))].sort();
+  const projects = period.projects || [];
+  const active = (p) => (p.days || []).some((d) => d.activeSeconds > 0);
+  // Rank before filtering: inactive leaders don't promote projects out of Other.
+  const leaders = projects.slice(0, 5).filter(active);
+  const rest = projects.slice(5).filter(active);
+  const series = leaders.map((p) => ({ name: p.name, color: projectColor(period, p), projects: [p] }));
+  if (rest.length) series.push({ name: "Other", color: cssVar("--other"), projects: rest });
+
+  const rows = new Map();
+  const dates = [];
+  series.forEach((s, column) => {
+    for (const p of s.projects) {
+      for (const d of p.days) {
+        let row = rows.get(d.date);
+        if (!row) {
+          row = { stack: Array(series.length).fill(0), active: false, lastProject: null };
+          rows.set(d.date, row);
+        }
+        if (!row.active && d.activeSeconds > 0) {
+          dates.push(d.date);
+          row.active = true;
+        }
+        // Any positive entry includes the date, but only the first per project counts.
+        if (row.lastProject !== p) {
+          row.stack[column] += d.activeSeconds || 0;
+          row.lastProject = p;
+        }
+      }
+    }
+  });
   if (dates.length < 2) { card.hidden = true; return; }
   document.getElementById("daily-hint").textContent = state.day ? "Select the day again to show the whole period" : "Select a day to see just that day";
   card.hidden = false;
-  // Colors follow the project, in the period's order: the top five, then Other.
-  const leaders = projects.filter((p) => period.projects.indexOf(p) < 5);
-  const rest = projects.filter((p) => period.projects.indexOf(p) >= 5);
-  const series = leaders.map((p) => ({ name: p.name, color: projectColor(period, p), projects: [p] }));
-  if (rest.length) series.push({ name: "Other", color: cssVar("--other"), projects: rest });
-  const values = dates.map((date) => series.map((s) => s.projects.reduce((n, p) => n + ((p.days.find((d) => d.date === date) || {}).activeSeconds || 0), 0)));
+  const values = dates.sort().map((date) => rows.get(date).stack);
   const max = Math.max(...values.map((v) => v.reduce((a, b) => a + b, 0)));
   const hourStep = max > 4 * 3600 ? 3600 * Math.ceil(max / 3600 / 4) : max > 3600 ? 3600 : 900 * Math.ceil(max / 900 / 4) || 900;
   const ceiling = Math.ceil(max / hourStep) * hourStep || hourStep;
