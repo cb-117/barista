@@ -766,11 +766,8 @@ public enum UsageStore {
         dayFormat.locale = Locale(identifier: "en_US_POSIX")
         dayFormat.dateFormat = "yyyy-MM-dd"
 
-        var all: [String: ProjectAccumulator] = [:]
-        for state in files {
-            guard let agent = UsageAgent(rawValue: state.agent) else { continue }
-            let project = key(state.folder)
-            var entry = all[project] ?? ProjectAccumulator()
+        // Borrow the dictionary value so growing spans and session sets stay uniquely owned.
+        func accumulate(_ state: FileState, agent: UsageAgent, into entry: inout ProjectAccumulator) {
             entry.spans[agent, default: []] += state.runs.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
             for (bucketKey, counts) in state.buckets {
                 let parts = bucketKey.split(separator: separator, omittingEmptySubsequences: false).map(String.init)
@@ -790,7 +787,12 @@ public enum UsageStore {
                 entry.dayTokens[day, default: (0, 0)].tokens += tokens
                 entry.dayTokens[day, default: (0, 0)].cost += cost
             }
-            all[project] = entry
+        }
+
+        var all: [String: ProjectAccumulator] = [:]
+        for state in files {
+            guard let agent = UsageAgent(rawValue: state.agent) else { continue }
+            accumulate(state, agent: agent, into: &all[key(state.folder), default: ProjectAccumulator()])
         }
 
         // Cursor: a conversation's folder is the first one any of its records names.
