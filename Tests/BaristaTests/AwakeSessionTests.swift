@@ -329,11 +329,11 @@ struct SessionChecks {
         try await runTaskSessionChecks()
         weeklySummaryChecks()
         priceChecks()
-        await usageRefreshChecks()
         limitAlertChecks()
         activePingChecks()
         scheduledSessionChecks()
         scheduleChecks()
+        await usageRefreshChecks()
         if CommandLine.arguments.contains("--power") {
             try checkNativePowerAssertions()
         }
