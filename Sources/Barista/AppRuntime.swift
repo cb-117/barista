@@ -531,10 +531,10 @@ final class AppRuntime: ObservableObject {
         isRefreshingUsage = true
         let downloadPrices = checksForUpdates
         Task.detached(priority: .utility) {
-            if downloadPrices { await UsagePricing.refreshIfDue() }
-            let report = UsageStore.report(periods: UsagePeriod.allCases)
+            let report = await UsageStore.refreshUsage(downloadPrices: downloadPrices) { snapshot in
+                self.usage = snapshot
+            }
             await MainActor.run {
-                self.usage = report
                 self.isRefreshingUsage = false
                 self.sendWeeklySummaryIfDue(report)
                 self.sendLimitAlerts(report)

@@ -45,3 +45,26 @@ func priceChecks() {
     UsagePricing.use(nil)
     print("Passed price checks: LiteLLM conversion, merging with the built-in table, and the checked date.")
 }
+
+@MainActor
+func usageRefreshChecks() async {
+    UsagePricing.use(nil)
+    defer { UsagePricing.use(nil) }
+    for (enabled, changed) in [(false, false), (true, false), (true, true)] {
+        var published: [UsageReport] = []
+        let final = await UsageStore.refreshUsage(downloadPrices: enabled, read: {
+            UsageReport(generatedAt: Date(), periods: [], limits: [])
+        }, refreshPrices: {
+            precondition(enabled)
+            await MainActor.run { precondition(published.count == 1, "Publish before waiting for prices") }
+            if changed {
+                UsagePricing.use([], fetchedAt: Date(timeIntervalSince1970: 1_795_000_000))
+            }
+            return changed
+        }, publish: { published.append($0) })
+        precondition(published.count == (changed ? 2 : 1))
+        precondition(final == published.last)
+        precondition(published[0].json().contains(ModelPrices.checkedOn))
+        if changed { precondition(final.json().contains("2026-11-18")) }
+    }
+}

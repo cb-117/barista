@@ -329,6 +329,7 @@ struct SessionChecks {
         try await runTaskSessionChecks()
         weeklySummaryChecks()
         priceChecks()
+        await usageRefreshChecks()
         limitAlertChecks()
         activePingChecks()
         scheduledSessionChecks()

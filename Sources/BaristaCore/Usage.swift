@@ -111,6 +111,7 @@ public struct UsageReport: Sendable, Equatable {
     public let periods: [PeriodUsage]
     /// Claude, ChatGPT (Codex), and Cursor plans, in that order.
     public let limits: [PlanLimits]
+    private let priceNote = UsageReport.estimateNote
     public static var estimateNote: String { "Costs are estimates at API list prices (checked \(UsagePricing.checkedOn)), not what a subscription charges." }
 }
 
@@ -376,6 +377,22 @@ public enum UsageStore {
     static let separator: Character = "\u{1f}"
     /// Activity this close together (seconds) counts as one stretch of work.
     static let idleGap = 900
+
+    /// Publish before touching the network. Keep price changes between complete scans,
+    /// and return one final report for notifications.
+    package static func refreshUsage(
+        downloadPrices: Bool,
+        read: @Sendable () -> UsageReport = { report(periods: UsagePeriod.allCases) },
+        refreshPrices: @Sendable () async -> Bool = { await UsagePricing.refreshIfDue() },
+        publish: @MainActor @Sendable (UsageReport) -> Void
+    ) async -> UsageReport {
+        let local = read()
+        await publish(local)
+        guard downloadPrices, await refreshPrices() else { return local }
+        let updated = read()
+        await publish(updated)
+        return updated
+    }
 
     /// Reads new log lines into the cache, then reports the requested periods.
     public static func report(periods: [UsagePeriod], now: Date = Date(), calendar: Calendar = .current) -> UsageReport {
@@ -1016,7 +1033,7 @@ public extension UsageReport {
                  "credits": plan.credits.map { ["balance": $0.balance.map { $0 as Any } ?? NSNull(), "unlimited": $0.unlimited] as Any } ?? NSNull(),
                  "windows": plan.windows.map(window)]
             },
-            "estimateNote": Self.estimateNote,
+            "estimateNote": priceNote,
             "generatedAt": UsageStore.formatDate(generatedAt),
             "periods": periods.map { period -> [String: Any] in
                 [
