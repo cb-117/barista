@@ -9,6 +9,11 @@ new version and date, and start a fresh **Unreleased** section above it.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-27
+
+- **Faster Usage & Limits on Mac.** Barista reads new agent logs faster and builds reports faster for projects with many sessions.
+- **Faster daily chart.** The daily activity chart in usage reports draws faster when you have many projects or a long history. Totals and colors are unchanged.
+
 ## [0.1.4] - 2026-12-13
 
 - Fixed a regression on Mac, Windows, and Linux where Claude Code could fail to keep the computer awake when launched from a different Grok session. Grok’s own hooks still avoid duplicate sessions.
