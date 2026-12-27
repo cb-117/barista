@@ -188,11 +188,39 @@ def check_fast_mode():
                 state['previous'].pop()
         cache.write_text(json.dumps(old))
         (sessions / 'deleted.jsonl').unlink()
+        # A counted log replaced by a longer line still being written keeps its counts until there is one to read.
+        (sessions / 'kept.jsonl').rename(sessions / 'aside')
+        (sessions / 'kept.jsonl').write_text('{"padding":"' + 'x' * 5000)
+        assert totals()[1]['requests'] == 6, 'an unfinished log keeps its history'
+        (sessions / 'aside').replace(sessions / 'kept.jsonl')
         for _ in range(2):
             anthropic, codex = totals()
             assert close(anthropic['estimatedCost'], 0.018) and anthropic['requests'] == 2, anthropic
             assert codex['requests'] == 6 and codex['totalTokens'] == 9600, ('a deleted log keeps its history', codex)
             assert close(codex['estimatedCost'], 0.0588 + 0.0414), ('the kept log is read again, once', codex)
+        # A report without the cache-write total leaves it where it was.
+        def partial(total, written):
+            line = tokens(total, 0, 0, 0)
+            if written is not None:
+                line['payload']['info']['total_token_usage']['cache_write_input_tokens'] = written
+            else:
+                del line['payload']['info']['total_token_usage']['cache_write_input_tokens']
+            return line
+        write(sessions / 'partial.jsonl', *codex_lines('partial')[:2], partial(1000, 1000), partial(1100, None), partial(1200, 1000))
+        assert totals()[1]['totalTokens'] == 9600 + 1200
+
+        # A request copied into an earlier log moves there when the later log no longer has it.
+        write(projects / 'z.jsonl', claude('shared', 'standard'))
+        before = totals()[0]['requests']
+        write(projects / 'a.jsonl', claude('shared', 'standard'))
+        assert totals()[0]['requests'] == before
+        old = json.loads(cache.read_text())
+        for state in old['files'].values():
+            state.pop('format')
+        cache.write_text(json.dumps(old))
+        write(projects / 'z.jsonl', claude('replacement', 'standard'), claude('replacement', 'standard'))
+        for _ in range(2):
+            assert totals()[0]['requests'] == before + 1, 'the upgrade lost a request two logs share'
     print('PASS fast mode, cache writes, and upgrading an older cache', flush=True)
 
 

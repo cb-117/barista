@@ -37,7 +37,8 @@ defaults to `~/.codex`), read top to bottom with per-file state:
   - If `prev` exists and `total.total_tokens <= prev.total_tokens`: duplicate, skip.
   - Else delta = `total - prev` field by field (or `total` itself when there is no `prev`), and `prev = total`.
   - Map: input = `input_tokens - cached_input_tokens - cache_write_input_tokens` (not below 0), cache
-    read = `cached_input_tokens`, 5-minute writes = `cache_write_input_tokens` (0 when missing), output =
+    read = `cached_input_tokens`, 5-minute writes = `cache_write_input_tokens` (unchanged from `prev` when
+    missing, 0 at first), output =
     `output_tokens` (it already includes `reasoning_output_tokens`).
   - Time is the line's `timestamp`. One counted event is one request.
 
@@ -342,7 +343,8 @@ first-party chat models (Anthropic, OpenAI, Gemini, xAI, DeepSeek, Mistral) by b
 cache-read or cache-write rate is the input rate, and a missing 1-hour write rate the 5-minute one. `fast`
 is LiteLLM's `provider_specific_entry.fast`, else its priority input rate over its input rate. A download
 with fewer than 50 such models is ignored. Downloaded entries replace built-in ones of the same model;
-built-in models it lacks stay, and so does a built-in `fast` it leaves out. The CLI and MCP server read the saved file but never download, and
+built-in models it lacks stay, and so does a built-in `fast` it leaves out; a zero
+cache-write rate (older versions saved those for OpenAI) means the built-in rate, else the input rate. The CLI and MCP server read the saved file but never download, and
 `estimateNote` dates the prices by the download (UTC) when there is one. The model is cut at the first `[` or `@`, then the longest price entry that equals it or
 is followed in it by `-` wins. Cost = input × `input` + output × `output` + cache read × `cacheRead` +
 5-minute writes × `cacheWrite5m` + 1-hour writes × `cacheWrite1h`, divided by 1,000,000, and tokens sent
@@ -364,7 +366,8 @@ order, since the report joins them again). Project roots are resolved at report 
 keys and buckets dropped first). Buckets of files that disappear are kept, so totals outlive the agents'
 own log cleanup. The fast-mode part of each bucket is kept separately under the same key. Each file also
 records the parser `format` that read it: a log read by an older parser is read again from the start if it
-still exists, while a deleted one keeps its counts (so never raise the cache version for a parser change;
+still exists and has a complete line (all such logs are forgotten before any is read, since a request can
+be in several), while a deleted one keeps its counts (so never raise the cache version for a parser change;
 that would discard them). Deleting the cache rebuilds it from whatever logs remain.
 
 Hourly buckets would miss requests near local midnight in time zones offset by 30 or 45 minutes, so

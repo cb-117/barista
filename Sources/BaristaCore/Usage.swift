@@ -225,14 +225,17 @@ public enum UsagePricing {
     }
 
     /// Downloaded entries replace built-in ones of the same model; built-in models the download lacks stay,
-    /// and so does a built-in fast multiplier the download leaves out.
+    /// and so does a built-in fast multiplier the download leaves out. A zero cache-write rate is unknown,
+    /// not free (Barista 0.1.5 and earlier saved zeros for OpenAI): the built-in rate, else the input rate.
     static func merged(_ downloaded: [ModelPrice]) -> [ModelPrice] {
         let names = Set(downloaded.map(\.model))
-        let fast = Dictionary(bundled.map { ($0.model, $0.fast) }, uniquingKeysWith: { first, _ in first })
+        let builtIn = Dictionary(bundled.map { ($0.model, $0) }, uniquingKeysWith: { first, _ in first })
         return bundled.filter { !names.contains($0.model) } + downloaded.map { price in
-            var price = price
-            price.fast = price.fast ?? fast[price.model] ?? nil
-            return price
+            let old = builtIn[price.model]
+            return ModelPrice(model: price.model, input: price.input, output: price.output, cacheRead: price.cacheRead,
+                              cacheWrite5m: price.cacheWrite5m > 0 ? price.cacheWrite5m : old?.cacheWrite5m ?? price.input,
+                              cacheWrite1h: price.cacheWrite1h > 0 ? price.cacheWrite1h : old?.cacheWrite1h ?? price.input,
+                              fast: price.fast ?? old?.fast)
         }
     }
 
@@ -258,7 +261,8 @@ public enum UsagePricing {
                   let input = perMillion(entry, "input_cost_per_token"), let output = perMillion(entry, "output_cost_per_token"),
                   input > 0, output > 0 else { continue }
             let write5m = perMillion(entry, "cache_creation_input_token_cost") ?? input
-            let listed = ((entry["provider_specific_entry"] as? [String: Any])?["fast"] as? NSNumber)?.doubleValue
+            let listed = ((entry["provider_specific_entry"] as? [String: Any])?["fast"] as? NSNumber)
+                .flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.doubleValue }
             let fast = listed ?? perMillion(entry, "input_cost_per_token_priority").map { ($0 / input * 1_000_000).rounded() / 1_000_000 }
             let price = ModelPrice(model: model, input: input, output: output,
                                    cacheRead: perMillion(entry, "cache_read_input_token_cost") ?? input,
@@ -417,12 +421,27 @@ public enum UsageStore {
         logs.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
         var seen = Set(cache.files.values.flatMap(\.keys))
         var changed = false
+        // Logs an older version read are read again. Forget all of them before reading any: copies of a
+        // request in several logs are counted once, and which log counts it may change.
         var visited = Set<String>()
+        var outdated = Set<String>()
+        for (path, agent) in logs {
+            let key = cacheKey(path: path, agent: agent)
+            guard visited.insert(key).inserted, let state = cache.files[key], state.format < FileState.currentFormat else { continue }
+            if hasCompleteLine(path) {
+                seen.subtract(state.keys)
+                cache.files[key] = FileState(agent: agent.rawValue)
+                changed = true
+            } else {
+                outdated.insert(key)  // Nothing to read yet: keep the old counts.
+            }
+        }
+        visited = []
         for (path, agent) in logs {
             // Codex moves a conversation's log when it's archived; its file name stays, so the
             // cache entry follows it instead of counting it twice. Two copies: the first one wins.
             let key = cacheKey(path: path, agent: agent)
-            guard visited.insert(key).inserted else { continue }
+            guard visited.insert(key).inserted, !outdated.contains(key) else { continue }
             guard let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue else { continue }
             var state = cache.files[key] ?? FileState(agent: agent.rawValue)
             if size < state.offset {
@@ -431,18 +450,6 @@ public enum UsageStore {
                 state = FileState(agent: agent.rawValue)
                 cache.files[key] = state
                 changed = true
-            }
-            if state.format < FileState.currentFormat, size > 0 {
-                // Read by an older version: read the whole log again, keeping the old counts if that fails.
-                seen.subtract(state.keys)
-                var fresh = FileState(agent: agent.rawValue)
-                if read(path: path, agent: agent, state: &fresh, seen: &seen) {
-                    cache.files[key] = fresh
-                    changed = true
-                } else {
-                    seen.formUnion(state.keys)
-                }
-                continue
             }
             guard size > state.offset else { continue }
             if read(path: path, agent: agent, state: &state, seen: &seen) {
@@ -472,6 +479,17 @@ public enum UsageStore {
             if (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { paths.append(url.path) }
         }
         return paths
+    }
+
+    private static func hasCompleteLine(_ path: String) -> Bool {
+        guard let file = fopen(path, "r") else { return false }
+        defer { fclose(file) }
+        var buffer: UnsafeMutablePointer<CChar>?
+        var capacity = 0
+        defer { free(buffer) }
+        let count = getline(&buffer, &capacity, file)
+        guard count > 0, let buffer else { return false }
+        return buffer[count - 1] == 10
     }
 
     /// Reads complete lines after `state.offset`. Returns false if nothing new could be read.
@@ -563,8 +581,10 @@ public enum UsageStore {
                 state.limits = limits
             }
             guard let total = (payload["info"] as? [String: Any])?["total_token_usage"] as? [String: Any] else { return }
-            let values = ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens", "cache_write_input_tokens"]
+            var values = ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"]
                 .map { (total[$0] as? NSNumber)?.intValue ?? 0 }
+            // A report without this running total leaves it where it was.
+            values.append((total["cache_write_input_tokens"] as? NSNumber)?.intValue ?? state.previous?.last ?? 0)
             var delta = values
             if let previous = state.previous {
                 guard values[4] > previous[4] else { return }  // A repeated report.

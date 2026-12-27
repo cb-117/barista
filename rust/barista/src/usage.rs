@@ -101,12 +101,20 @@ fn bundled_prices() -> Vec<Price> {
 }
 
 /// Downloaded entries replace built-in ones of the same model; built-in models the download lacks stay,
-/// and so does a built-in fast multiplier the download leaves out.
+/// and so does a built-in fast multiplier the download leaves out. A zero cache-write rate is unknown,
+/// not free (Barista 0.1.5 and earlier saved zeros for OpenAI): the built-in rate, else the input rate.
 fn merged_prices(downloaded: &[Price]) -> Vec<Price> {
     let names: HashSet<&str> = downloaded.iter().map(|p| p.model.as_str()).collect();
     let (replaced, mut prices): (Vec<Price>, Vec<Price>) = bundled_prices().into_iter().partition(|p| names.contains(p.model.as_str()));
     prices.extend(downloaded.iter().cloned().map(|mut price| {
-        price.fast = price.fast.or_else(|| replaced.iter().find(|p| p.model == price.model)?.fast);
+        let old = replaced.iter().find(|p| p.model == price.model);
+        price.fast = price.fast.or_else(|| old?.fast);
+        if price.cache_write5m <= 0.0 {
+            price.cache_write5m = old.map_or(price.input, |p| p.cache_write5m);
+        }
+        if price.cache_write1h <= 0.0 {
+            price.cache_write1h = old.map_or(price.input, |p| p.cache_write1h);
+        }
         price
     }));
     prices
@@ -648,7 +656,11 @@ fn codex_line(line: &[u8], path: &Path, state: &mut FileState) {
             let Some(time) = value.get("timestamp").and_then(Value::as_str).and_then(parse_date) else {
                 return;
             };
-            let write_total = number(total, "cache_write_input_tokens");
+            // A report without this running total leaves it where it was.
+            let write_total = match total.get("cache_write_input_tokens") {
+                Some(value) if value.is_number() => number(total, "cache_write_input_tokens"),
+                _ => state.codex.prev_write,
+            };
             let total = [
                 number(total, "input_tokens"),
                 number(total, "cached_input_tokens"),
@@ -696,18 +708,41 @@ fn record_codex_limits(value: &Value, payload: &Value, state: &mut FileState) {
     });
 }
 
+fn has_complete_line(path: &Path) -> bool {
+    let mut line = Vec::new();
+    fs::File::open(path).is_ok_and(|file| BufReader::new(file).read_until(b'\n', &mut line).is_ok()) && line.ends_with(b"\n")
+}
+
+/// Logs an older version read are read again. All of them are forgotten before any is read: copies of a
+/// request in several logs are counted once, and which log counts it may change. True when any were.
+fn forget_outdated(cache: &mut Cache, logs: &[(&'static str, PathBuf, String)]) -> bool {
+    let mut changed = false;
+    for (agent, path, key) in logs {
+        if let Some(state) = cache.files.get_mut(key).filter(|s| s.format < FILE_FORMAT) {
+            if has_complete_line(path) {
+                *state = FileState::new(agent);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// Reads appended records and reports whether they or a truncation changed the cache.
 fn read_file(agent: &str, path: &Path, state: &mut FileState, seen: &mut HashSet<String>) -> bool {
     let Ok(mut file) = fs::File::open(path) else { return false };
     let Ok(metadata) = file.metadata() else { return false };
     let size = metadata.len();
-    let mut changed = size < state.offset || (state.format < FILE_FORMAT && size > 0);
+    let mut changed = size < state.offset;
     if changed {
-        // Rewritten, or read by an older version: drop what this file contributed and start over.
+        // Rewritten: drop what this file contributed and start over.
         for key in state.keys.drain(..) {
             seen.remove(&key);
         }
         *state = FileState::new(agent);
+    }
+    if state.format < FILE_FORMAT {
+        return changed; // Read by an older version, with nothing to read again yet (see `forget_outdated`).
     }
     if size == state.offset || file.seek(SeekFrom::Start(state.offset)).is_err() {
         return changed;
@@ -799,9 +834,8 @@ fn collect_in(directory: &Path) -> Snapshot {
         .filter(|cache: &Cache| cache.version == CACHE_VERSION)
         .unwrap_or_default();
     cache.version = CACHE_VERSION;
-    let mut changed = false;
-    let mut seen: HashSet<String> = cache.files.values().flat_map(|f| f.keys.iter().cloned()).collect();
     let mut codex_names: HashSet<String> = HashSet::new();
+    let mut logs = Vec::new();
     for (agent, path) in log_files() {
         // Codex moves a conversation's log into archived_sessions when it's archived; keyed by file
         // name, the same entry continues instead of counting the log twice.
@@ -814,6 +848,11 @@ fn collect_in(directory: &Path) -> Snapshot {
         } else {
             path.to_string_lossy().into_owned()
         };
+        logs.push((agent, path, key));
+    }
+    let mut changed = forget_outdated(&mut cache, &logs);
+    let mut seen: HashSet<String> = cache.files.values().flat_map(|f| f.keys.iter().cloned()).collect();
+    for (agent, path, key) in logs {
         let state = cache.files.entry(key).or_insert_with(|| {
             changed = true;
             FileState::new(agent)
@@ -2389,6 +2428,8 @@ mod tests {
             "gpt-5.1-codex": {"litellm_provider": "openai", "mode": "responses", "input_cost_per_token": 1.25e-6, "output_cost_per_token": 1e-5},
             "claude-fable-5-2": {"litellm_provider": "anthropic", "mode": "chat", "input_cost_per_token": 8e-6, "output_cost_per_token": 4e-5,
                                  "cache_read_input_token_cost": 2e-7, "cache_creation_input_token_cost": 1e-5, "provider_specific_entry": {"us": 1.1, "fast": 2.0}},
+            "gpt-6-luna": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 1e-7, "output_cost_per_token": 5e-7,
+                           "input_cost_per_token_priority": 2e-7, "provider_specific_entry": {"fast": true}},
             "gemini/gemini-4-neon": {"litellm_provider": "gemini", "mode": "chat", "input_cost_per_token": 3e-6, "output_cost_per_token": 1.5e-5},
             "vertex_ai/gemini-4-neon": {"litellm_provider": "vertex_ai", "mode": "chat", "input_cost_per_token": 9e-6, "output_cost_per_token": 9e-5},
             "azure/gpt-6.2-sol": {"litellm_provider": "azure", "mode": "chat", "input_cost_per_token": 9e-6, "output_cost_per_token": 9e-5},
@@ -2397,8 +2438,12 @@ mod tests {
         });
         let prices = convert_litellm(&list);
         let names: Vec<&str> = prices.iter().map(|p| p.model.as_str()).collect();
-        assert_eq!(names, ["claude-fable-5-2", "gemini-4-neon", "gpt-5.1-codex", "gpt-6.2-sol"]);
-        let sol = &prices[3];
+        assert_eq!(
+            names,
+            ["claude-fable-5-2", "gemini-4-neon", "gpt-5.1-codex", "gpt-6-luna", "gpt-6.2-sol"]
+        );
+        let sol = &prices[4];
+        assert_eq!(prices[3].fast, Some(2.0), "a boolean isn't a multiplier");
         assert_eq!(
             (sol.input, sol.output, sol.cache_read, sol.cache_write5m, sol.cache_write1h),
             (2.0, 10.0, 0.1, 2.5, 2.5),
@@ -2453,6 +2498,11 @@ mod tests {
             table.price_for("claude-opus-5-5").unwrap().fast,
             Some(2.0),
             "the built-in fast multiplier stays"
+        );
+        assert_eq!(
+            table.price_for("gpt-5.1-codex").unwrap().cache_write5m,
+            1.0,
+            "a saved zero cache-write rate is unknown, not free"
         );
         assert_eq!(table.price_for("gpt-5-mini").unwrap().model, "gpt-5-mini", "built-in models stay");
         assert_eq!(table.prices.iter().filter(|p| p.model == "claude-opus-5-5").count(), 1);
