@@ -36,9 +36,15 @@ defaults to `~/.codex`), read top to bottom with per-file state:
   let `total` be that object and `prev` the last counted total in this file.
   - If `prev` exists and `total.total_tokens <= prev.total_tokens`: duplicate, skip.
   - Else delta = `total - prev` field by field (or `total` itself when there is no `prev`), and `prev = total`.
-  - Map: input = `input_tokens - cached_input_tokens` (not below 0), cache read = `cached_input_tokens`,
-    output = `output_tokens` (it already includes `reasoning_output_tokens`); no cache writes.
+  - Map: input = `input_tokens - cached_input_tokens - cache_write_input_tokens` (not below 0), cache
+    read = `cached_input_tokens`, 5-minute writes = `cache_write_input_tokens` (0 when missing), output =
+    `output_tokens` (it already includes `reasoning_output_tokens`).
   - Time is the line's `timestamp`. One counted event is one request.
+
+**Fast mode**: a Claude request is fast when `usage.speed` is `fast`. A Codex request is fast when the
+file's latest `event_msg` with `payload.type == "thread_settings_applied"` has a
+`payload.thread_settings.service_tier` of `priority`, `fast`, or `ultrafast`; without one, requests are
+standard. Fast tokens count like any others and only change the cost.
 
 **Cursor**: Cursor's local files have no token counts, so Barista records what its hooks see, in
 `cursor-usage.jsonl` in Barista's data folder (below). One JSON object per line, written by
@@ -332,13 +338,16 @@ the same JSON), updated once a day from [LiteLLM's price list](https://github.co
 while the app's update checks are on. The app downloads it with a plain HTTPS GET (no identifiers) when
 `model-prices.json` in the data folder is a day old (a failed download waits an hour), and saves its
 first-party chat models (Anthropic, OpenAI, Gemini, xAI, DeepSeek, Mistral) by bare name
-(`gemini/gemini-4-neon` → `gemini-4-neon`) with their short-context rates: OpenAI's cache writes are 0, a
-missing cache-read rate is the input rate, and a missing 1-hour write rate the 5-minute one. A download
+(`gemini/gemini-4-neon` → `gemini-4-neon`) with their short-context rates: a missing
+cache-read or cache-write rate is the input rate, and a missing 1-hour write rate the 5-minute one. `fast`
+is LiteLLM's `provider_specific_entry.fast`, else its priority input rate over its input rate. A download
 with fewer than 50 such models is ignored. Downloaded entries replace built-in ones of the same model;
-built-in models it lacks stay. The CLI and MCP server read the saved file but never download, and
+built-in models it lacks stay, and so does a built-in `fast` it leaves out. The CLI and MCP server read the saved file but never download, and
 `estimateNote` dates the prices by the download (UTC) when there is one. The model is cut at the first `[` or `@`, then the longest price entry that equals it or
 is followed in it by `-` wins. Cost = input × `input` + output × `output` + cache read × `cacheRead` +
-5-minute writes × `cacheWrite5m` + 1-hour writes × `cacheWrite1h`, divided by 1,000,000. Tokens of an
+5-minute writes × `cacheWrite5m` + 1-hour writes × `cacheWrite1h`, divided by 1,000,000, and tokens sent
+in fast mode cost `fast` times that (standard rates when the model has no `fast`; ultrafast requests are
+priced as fast). Long-context surcharges are not included. Tokens of an
 unlisted model are counted as **unpriced**. These are pay-as-you-go API rates, not what a Claude,
 ChatGPT, or Cursor subscription charges, and every display says so.
 
@@ -353,7 +362,10 @@ read, 5-minute writes, 1-hour writes, requests, its folder (see Projects), and i
 (`[first, last]` seconds, joined by the 15-minute rule as lines arrive; runs may overlap or be out of
 order, since the report joins them again). Project roots are resolved at report time, never cached. A file that shrinks is re-read from the start (its own
 keys and buckets dropped first). Buckets of files that disappear are kept, so totals outlive the agents'
-own log cleanup. Deleting the cache rebuilds it from whatever logs remain.
+own log cleanup. The fast-mode part of each bucket is kept separately under the same key. Each file also
+records the parser `format` that read it: a log read by an older parser is read again from the start if it
+still exists, while a deleted one keeps its counts (so never raise the cache version for a parser change;
+that would discard them). Deleting the cache rebuilds it from whatever logs remain.
 
 Hourly buckets would miss requests near local midnight in time zones offset by 30 or 45 minutes, so
 buckets are **15 minutes** long (`(model, session, quarter-hour start)`), and a bucket counts in a period

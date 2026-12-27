@@ -143,6 +143,8 @@ public enum UsageLocations {
 public struct ModelPrice: Codable, Sendable, Equatable {
     public let model: String
     public let input, output, cacheRead, cacheWrite5m, cacheWrite1h: Double
+    /// What fast mode multiplies every rate by; nil when the model has no fast price.
+    public var fast: Double?
 }
 
 /// The built-in table (ModelPrices.swift), updated once a day from LiteLLM's list (docs/USAGE.md).
@@ -222,16 +224,22 @@ public enum UsagePricing {
         }
     }
 
-    /// Downloaded entries replace built-in ones of the same model; built-in models the download lacks stay.
+    /// Downloaded entries replace built-in ones of the same model; built-in models the download lacks stay,
+    /// and so does a built-in fast multiplier the download leaves out.
     static func merged(_ downloaded: [ModelPrice]) -> [ModelPrice] {
         let names = Set(downloaded.map(\.model))
-        return bundled.filter { !names.contains($0.model) } + downloaded
+        let fast = Dictionary(bundled.map { ($0.model, $0.fast) }, uniquingKeysWith: { first, _ in first })
+        return bundled.filter { !names.contains($0.model) } + downloaded.map { price in
+            var price = price
+            price.fast = price.fast ?? fast[price.model] ?? nil
+            return price
+        }
     }
 
     /// LiteLLM's list → Barista's entries: first-party chat models priced per token, by their bare name
     /// (`gemini/gemini-4-neon` → `gemini-4-neon`; a bare key wins over a prefixed one). Short-context
-    /// rates only. OpenAI bills no cache writes; a missing cache-read rate is the input rate, a missing
-    /// 1-hour write rate the 5-minute one.
+    /// rates only. A missing cache-read or cache-write rate is the input rate, a missing 1-hour write
+    /// rate the 5-minute one. The fast multiplier is the listed one, else the priority input rate's.
     public static func convert(litellm data: Data) -> [ModelPrice] {
         guard let list = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
         func perMillion(_ entry: [String: Any], _ key: String) -> Double? {
@@ -249,12 +257,14 @@ public enum UsagePricing {
             guard !model.isEmpty, !model.contains("/"), model == normalized(model).trimmingCharacters(in: .whitespacesAndNewlines),
                   let input = perMillion(entry, "input_cost_per_token"), let output = perMillion(entry, "output_cost_per_token"),
                   input > 0, output > 0 else { continue }
-            let openAI = provider == "openai"
-            let write5m = openAI ? 0 : perMillion(entry, "cache_creation_input_token_cost") ?? input
+            let write5m = perMillion(entry, "cache_creation_input_token_cost") ?? input
+            let listed = ((entry["provider_specific_entry"] as? [String: Any])?["fast"] as? NSNumber)?.doubleValue
+            let fast = listed ?? perMillion(entry, "input_cost_per_token_priority").map { ($0 / input * 1_000_000).rounded() / 1_000_000 }
             let price = ModelPrice(model: model, input: input, output: output,
                                    cacheRead: perMillion(entry, "cache_read_input_token_cost") ?? input,
                                    cacheWrite5m: write5m,
-                                   cacheWrite1h: openAI ? 0 : perMillion(entry, "cache_creation_input_token_cost_above_1hr") ?? write5m)
+                                   cacheWrite1h: perMillion(entry, "cache_creation_input_token_cost_above_1hr") ?? write5m,
+                                   fast: fast.flatMap { $0 >= 1 && $0 <= 20 ? $0 : nil })
             if let kept = found[model], kept.bare, !bare { continue }
             found[model] = (bare, price)
         }
@@ -316,9 +326,13 @@ public enum UsagePricing {
 typealias Bucket = [Int]
 
 private struct FileState: Codable {
+    /// Raised when the parser learns something new. A log read by an older parser is read again while it
+    /// still exists; a deleted log keeps what was counted, so history is never lost.
+    static let currentFormat = 1
+    var format = FileState.currentFormat
     var offset: Int = 0
     var agent: String
-    /// Codex: the last counted total_token_usage (input, cached, output, reasoning, total).
+    /// Codex: the last counted total_token_usage (input, cached, output, reasoning, total, cache write).
     var previous: [Int]?
     var model: String?
     var session: String?
@@ -326,6 +340,10 @@ private struct FileState: Codable {
     var keys: [String] = []
     /// "model\u{1f}session\u{1f}hour" → bucket.
     var buckets: [String: Bucket] = [:]
+    /// The part of `buckets` sent in fast mode, under the same keys.
+    var fastBuckets: [String: Bucket] = [:]
+    /// Codex: requests are in fast mode, from the last thread_settings_applied line.
+    var fast = false
     /// Codex: the newest plan limits this file reported.
     var limits: CodexLimitState?
     /// The folder the agent worked in (see Projects in docs/USAGE.md); nil until a line names one.
@@ -338,6 +356,7 @@ private struct FileState: Codable {
     init(agent: String) { self.agent = agent }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = try c.decodeIfPresent(Int.self, forKey: .format) ?? 0
         offset = try c.decode(Int.self, forKey: .offset)
         agent = try c.decode(String.self, forKey: .agent)
         previous = try c.decodeIfPresent([Int].self, forKey: .previous)
@@ -345,6 +364,8 @@ private struct FileState: Codable {
         session = try c.decodeIfPresent(String.self, forKey: .session)
         keys = try c.decodeIfPresent([String].self, forKey: .keys) ?? []
         buckets = try c.decodeIfPresent([String: Bucket].self, forKey: .buckets) ?? [:]
+        fastBuckets = try c.decodeIfPresent([String: Bucket].self, forKey: .fastBuckets) ?? [:]
+        fast = try c.decodeIfPresent(Bool.self, forKey: .fast) ?? false
         limits = try c.decodeIfPresent(CodexLimitState.self, forKey: .limits)
         folder = try c.decodeIfPresent(String.self, forKey: .folder)
         runs = try c.decodeIfPresent([[Int]].self, forKey: .runs) ?? []
@@ -410,6 +431,18 @@ public enum UsageStore {
                 state = FileState(agent: agent.rawValue)
                 cache.files[key] = state
                 changed = true
+            }
+            if state.format < FileState.currentFormat, size > 0 {
+                // Read by an older version: read the whole log again, keeping the old counts if that fails.
+                seen.subtract(state.keys)
+                var fresh = FileState(agent: agent.rawValue)
+                if read(path: path, agent: agent, state: &fresh, seen: &seen) {
+                    cache.files[key] = fresh
+                    changed = true
+                } else {
+                    seen.formUnion(state.keys)
+                }
+                continue
             }
             guard size > state.offset else { continue }
             if read(path: path, agent: agent, state: &state, seen: &seen) {
@@ -495,11 +528,12 @@ public enum UsageStore {
             write1h = number("ephemeral_1h_input_tokens", split)
         }
         add([number("input_tokens", usage), number("output_tokens", usage), number("cache_read_input_tokens", usage), write5m, write1h, 1],
-            model: model, session: object["sessionId"] as? String ?? fallback, time: time, to: &state)
+            model: model, session: object["sessionId"] as? String ?? fallback, time: time, fast: usage["speed"] as? String == "fast", to: &state)
     }
 
     private static func readCodex(_ line: Data, session fallback: String, state: inout FileState) {
-        guard contains(line, "token_count") || contains(line, "turn_context") || contains(line, "session_meta") || contains(line, "user_message"),
+        guard contains(line, "token_count") || contains(line, "turn_context") || contains(line, "session_meta") || contains(line, "user_message")
+                || contains(line, "thread_settings_applied"),
               let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               let payload = object["payload"] as? [String: Any] else { return }
         switch object["type"] as? String {
@@ -515,6 +549,11 @@ public enum UsageStore {
             state.setFolder(payload["cwd"])
         case "event_msg":
             let kind = payload["type"] as? String
+            if kind == "thread_settings_applied" {
+                let tier = (payload["thread_settings"] as? [String: Any])?["service_tier"] as? String
+                state.fast = tier == "priority" || tier == "fast" || tier == "ultrafast"
+                return
+            }
             guard kind == "token_count" || kind == "user_message",
                   let time = (object["timestamp"] as? String).flatMap(parseDate) else { return }
             state.addActivity(time)
@@ -524,7 +563,7 @@ public enum UsageStore {
                 state.limits = limits
             }
             guard let total = (payload["info"] as? [String: Any])?["total_token_usage"] as? [String: Any] else { return }
-            let values = ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"]
+            let values = ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens", "cache_write_input_tokens"]
                 .map { (total[$0] as? NSNumber)?.intValue ?? 0 }
             var delta = values
             if let previous = state.previous {
@@ -532,18 +571,26 @@ public enum UsageStore {
                 delta = zip(values, previous).map { $0 - $1 }
             }
             state.previous = values
-            add([max(0, delta[0] - delta[1]), delta[2], delta[1], 0, 0, 1],
-                model: state.model ?? "unknown", session: state.session ?? fallback, time: time, to: &state)
+            // input_tokens includes both cached and cache-write tokens.
+            let written = max(0, delta[5])
+            add([max(0, delta[0] - delta[1] - written), delta[2], delta[1], written, 0, 1],
+                model: state.model ?? "unknown", session: state.session ?? fallback, time: time, fast: state.fast, to: &state)
         default: break
         }
     }
 
-    private static func add(_ counts: Bucket, model: String, session: String, time: Date, to state: inout FileState) {
+    private static func add(_ counts: Bucket, model: String, session: String, time: Date, fast: Bool, to state: inout FileState) {
         // Quarter-hour buckets line up with every time zone's midnight (some are offset by 30 or 45 minutes).
         let hour = Int(floor(time.timeIntervalSince1970 / 900)) * 900
         let key = "\(UsagePricing.normalized(model))\(separator)\(session)\(separator)\(hour)"
         let existing = state.buckets[key] ?? [0, 0, 0, 0, 0, 0]
         state.buckets[key] = zip(existing, counts).map { $0 + $1 }
+        if fast { state.fastBuckets[key] = zip(state.fastBuckets[key] ?? [0, 0, 0, 0, 0, 0], counts).map { $0 + $1 } }
+    }
+
+    /// A bucket's counts followed by the fast-mode part of its five token counts, as reports sum them.
+    private static func withFast(_ counts: Bucket, _ key: String, _ state: FileState) -> Bucket {
+        counts + (state.fastBuckets[key]?.prefix(5) ?? [0, 0, 0, 0, 0])
     }
 
     // MARK: Cursor
@@ -586,7 +633,8 @@ public enum UsageStore {
     // MARK: Report
 
     private struct Accumulator {
-        var counts: Bucket = [0, 0, 0, 0, 0, 0]
+        /// A bucket's counts, then the fast-mode part of its five token counts (`withFast`).
+        var counts: Bucket = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         var sessions = Set<String>()
         var turns = 0
         var activeSeconds = 0
@@ -600,7 +648,7 @@ public enum UsageStore {
             for (key, counts) in state.buckets {
                 let parts = key.split(separator: separator, omittingEmptySubsequences: false).map(String.init)
                 guard parts.count == 3, let hour = Double(parts[2]) else { continue }
-                rows.append((agent, parts[0], parts[1], Date(timeIntervalSince1970: hour), counts))
+                rows.append((agent, parts[0], parts[1], Date(timeIntervalSince1970: hour), withFast(counts, key, state)))
             }
         }
         // Cursor turns: one per generation with a stop.
@@ -775,6 +823,7 @@ public enum UsageStore {
                 let hour = Date(timeIntervalSince1970: seconds)
                 guard inPeriod(hour) else { continue }
                 let model = parts[0], session = parts[1]
+                let counts = withFast(counts, bucketKey, state)
                 let modelKey = agent.rawValue + "\u{1f}" + model
                 entry.models[modelKey, default: Accumulator()].counts = zip(entry.models[modelKey, default: Accumulator()].counts, counts).map { $0 + $1 }
                 entry.models[modelKey, default: Accumulator()].sessions.insert(session)
@@ -949,8 +998,12 @@ public enum UsageStore {
     }
 
     /// Input, output, cache read, and both cache writes at `price` (per million tokens), summed in steps
-    /// so every Swift compiler can type-check it quickly.
+    /// so every Swift compiler can type-check it quickly. The fast-mode part costs `fast` times as much.
     private static func listCost(_ c: Bucket, _ price: ModelPrice) -> Double {
+        standardCost(c[0...4], price) + standardCost(c[6...10], price) * ((price.fast ?? 1) - 1)
+    }
+    private static func standardCost(_ tokens: ArraySlice<Int>, _ price: ModelPrice) -> Double {
+        let c = Array(tokens)
         var cost = Double(c[0]) * price.input
         cost += Double(c[1]) * price.output
         cost += Double(c[2]) * price.cacheRead

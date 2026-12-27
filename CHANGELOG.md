@@ -9,6 +9,10 @@ new version and date, and start a fresh **Unreleased** section above it.
 
 ## [Unreleased]
 
+- **Prices for the newest models.** Built-in prices now cover Claude Opus 5.6, Sonnet 5.6 and Mythos 5.2, plus GPT-6.3 Astra, and correct Sonnet 5.5's cache reads and GPT-5.6 Sol. Previously, only the daily price download had them.
+- **Fast mode costs.** Usage & Limits now prices Codex and Claude Code requests sent in fast mode at the fast rate, usually twice the standard one. Estimates go up if you use it. Barista rereads the logs still on your computer once to update past usage. Usage from logs that were already deleted is kept at standard rates.
+- **OpenAI cache writes.** Codex cache-write tokens are now counted and priced separately when Codex reports them.
+
 ## [0.1.5] - 2026-12-27
 
 - **Faster Usage & Limits on Mac.** Barista reads new agent logs faster and builds reports faster for projects with many sessions.
