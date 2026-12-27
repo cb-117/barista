@@ -590,9 +590,11 @@ public enum UsageStore {
                 guard values[4] > previous[4] else { return }  // A repeated report.
                 delta = zip(values, previous).map { $0 - $1 }
             }
+            // input_tokens includes both cached and cache-write tokens. Writes reported later than their
+            // input wait for the next new input, so no token counts twice.
+            let written = min(max(0, delta[5]), max(0, delta[0] - delta[1]))
+            values[5] -= max(0, delta[5]) - written
             state.previous = values
-            // input_tokens includes both cached and cache-write tokens.
-            let written = max(0, delta[5])
             add([max(0, delta[0] - delta[1] - written), delta[2], delta[1], written, 0, 1],
                 model: state.model ?? "unknown", session: state.session ?? fallback, time: time, fast: state.fast, to: &state)
         default: break

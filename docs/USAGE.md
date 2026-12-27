@@ -38,7 +38,8 @@ defaults to `~/.codex`), read top to bottom with per-file state:
   - Else delta = `total - prev` field by field (or `total` itself when there is no `prev`), and `prev = total`.
   - Map: input = `input_tokens - cached_input_tokens - cache_write_input_tokens` (not below 0), cache
     read = `cached_input_tokens`, 5-minute writes = `cache_write_input_tokens` (unchanged from `prev` when
-    missing, 0 at first), output =
+    missing, 0 at first; at most `input_tokens - cached_input_tokens`, the rest waiting in `prev` for the
+    next event, so late reports never count a token twice), output =
     `output_tokens` (it already includes `reasoning_output_tokens`).
   - Time is the line's `timestamp`. One counted event is one request.
 

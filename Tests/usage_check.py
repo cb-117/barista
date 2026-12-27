@@ -192,6 +192,9 @@ def check_fast_mode():
         (sessions / 'kept.jsonl').rename(sessions / 'aside')
         (sessions / 'kept.jsonl').write_text('{"padding":"' + 'x' * 5000)
         assert totals()[1]['requests'] == 6, 'an unfinished log keeps its history'
+        for shorter in ('', '{"pad'):
+            (sessions / 'kept.jsonl').write_text(shorter)
+            assert totals()[1]['requests'] == 6, 'so does one that is now empty or shorter'
         (sessions / 'aside').replace(sessions / 'kept.jsonl')
         for _ in range(2):
             anthropic, codex = totals()
@@ -208,6 +211,16 @@ def check_fast_mode():
             return line
         write(sessions / 'partial.jsonl', *codex_lines('partial')[:2], partial(1000, 1000), partial(1100, None), partial(1200, 1000))
         assert totals()[1]['totalTokens'] == 9600 + 1200
+        # Writes reported after their input are counted as later input arrives, never on top of it.
+        late = [partial(1000, 200), partial(2000, None), partial(2100, 1200)]
+        write(sessions / 'late.jsonl', *codex_lines('late')[:2], *late)
+        codex = totals()[1]
+        assert codex['totalTokens'] == 10800 + 2100, codex
+        written = codex['cacheWriteTokens']
+        with (sessions / 'late.jsonl').open('a') as handle:
+            handle.write(json.dumps(partial(4000, 1200)) + '\n')
+        codex = totals()[1]
+        assert codex['totalTokens'] == 10800 + 4000 and codex['cacheWriteTokens'] == written + 900, codex
 
         # A request copied into an earlier log moves there when the later log no longer has it.
         write(projects / 'z.jsonl', claude('shared', 'standard'))

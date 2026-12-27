@@ -672,9 +672,12 @@ fn codex_line(line: &[u8], path: &Path, state: &mut FileState) {
             };
             let model = model_name(state.codex.model.as_deref().unwrap_or("unknown"));
             let session = state.codex.session.clone().unwrap_or_else(|| file_stem(path));
-            // input_tokens includes both cached and cache-write tokens.
-            let written = write_total.saturating_sub(std::mem::replace(&mut state.codex.prev_write, write_total));
-            let input = delta[0].saturating_sub(delta[1]).saturating_sub(written);
+            // input_tokens includes both cached and cache-write tokens. Writes reported later than their
+            // input wait for the next new input, so no token counts twice.
+            let uncached = delta[0].saturating_sub(delta[1]);
+            let written = write_total.saturating_sub(state.codex.prev_write).min(uncached);
+            state.codex.prev_write = write_total.min(state.codex.prev_write + written);
+            let input = uncached - written;
             let counts = [input, delta[2], delta[1], written, 0, 1];
             let fast = state.codex.fast;
             state.add_request(bucket_key(&model, &session, hour_of(time)), &counts, fast);
@@ -730,6 +733,9 @@ fn forget_outdated(cache: &mut Cache, logs: &[(&'static str, PathBuf, String)]) 
 
 /// Reads appended records and reports whether they or a truncation changed the cache.
 fn read_file(agent: &str, path: &Path, state: &mut FileState, seen: &mut HashSet<String>) -> bool {
+    if state.format < FILE_FORMAT {
+        return false; // Read by an older version, with nothing to read again yet (see `forget_outdated`).
+    }
     let Ok(mut file) = fs::File::open(path) else { return false };
     let Ok(metadata) = file.metadata() else { return false };
     let size = metadata.len();
@@ -740,9 +746,6 @@ fn read_file(agent: &str, path: &Path, state: &mut FileState, seen: &mut HashSet
             seen.remove(&key);
         }
         *state = FileState::new(agent);
-    }
-    if state.format < FILE_FORMAT {
-        return changed; // Read by an older version, with nothing to read again yet (see `forget_outdated`).
     }
     if size == state.offset || file.seek(SeekFrom::Start(state.offset)).is_err() {
         return changed;
