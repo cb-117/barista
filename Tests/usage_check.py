@@ -126,6 +126,119 @@ def check(period, want):
                 assert agent[key] == value, (agent['agent'], key, agent[key], value)
 
 
+def check_fast_mode():
+    """Fast mode, OpenAI cache writes, and upgrading a cache written before Barista knew either."""
+    with tempfile.TemporaryDirectory(prefix='barista-fast-') as temporary:
+        home, data = Path(temporary) / 'home', Path(temporary) / 'data'
+        sessions, projects = home / '.codex' / 'sessions', home / '.claude' / 'projects' / 'p'
+        for folder in (sessions, projects, data):
+            folder.mkdir(parents=True)
+
+        def event(kind, **payload):
+            return {'timestamp': '2026-12-01T12:00:00Z', 'type': 'event_msg', 'payload': {'type': kind, **payload}}
+
+        def tier(name):
+            return event('thread_settings_applied', thread_settings={'service_tier': name})
+
+        def tokens(fresh, cached, written, output):
+            total = {'input_tokens': fresh + cached + written, 'cached_input_tokens': cached, 'cache_write_input_tokens': written,
+                     'output_tokens': output, 'total_tokens': fresh + cached + written + output}
+            return event('token_count', info={'total_token_usage': total})
+
+        def write(path, *lines):
+            path.write_text(''.join(json.dumps(line) + '\n' for line in lines))
+
+        def codex_lines(session):
+            return [{'timestamp': '2026-12-01T12:00:00Z', 'type': 'session_meta', 'payload': {'id': session}},
+                    {'timestamp': '2026-12-01T12:00:00Z', 'type': 'turn_context', 'payload': {'model': 'gpt-6.3-astra'}},
+                    tokens(1000, 0, 0, 100),                      # Standard: $0.012
+                    tier('priority'), tokens(2000, 1000, 500, 200),  # Fast: 1000 in, 1000 cached, 500 written, 100 out: $0.0174 x 2
+                    tier(None), tokens(3000, 1000, 500, 300)]     # Standard again: $0.012
+
+        def claude(message, speed):
+            return {'timestamp': '2026-12-01T12:00:00Z', 'type': 'assistant', 'sessionId': 's', 'requestId': message, 'message': {
+                'id': message, 'model': 'claude-opus-5-6', 'usage': {'input_tokens': 1000, 'output_tokens': 100, 'speed': speed}}}
+
+        write(sessions / 'kept.jsonl', *codex_lines('kept'))
+        write(sessions / 'deleted.jsonl', *codex_lines('deleted'))
+        write(projects / 's.jsonl', claude('m1', 'standard'), claude('m2', 'fast'))  # $0.006 + $0.012
+
+        def totals():
+            period = usage(home, data)
+            cost = sum(p['estimatedCost'] for p in period['projects'])
+            assert close(cost, period['estimatedCost']), (cost, period['estimatedCost'])
+            assert close(sum(d['estimatedCost'] for p in period['projects'] for d in p['days']), cost), period['projects']
+            return period['agents'][0], period['agents'][1]
+
+        anthropic, codex = totals()
+        assert close(anthropic['estimatedCost'], 0.018), anthropic
+        assert close(codex['estimatedCost'], 0.0588 * 2), codex
+        assert (codex['inputTokens'], codex['cacheReadTokens'], codex['cacheWriteTokens'], codex['outputTokens'], codex['requests']) == \
+            (6000, 2000, 1000, 600, 6), codex
+
+        # As an older version left it: no fast mode, no parser format. One log is since deleted.
+        cache, = data.glob('usage-cache*.json')
+        old = json.loads(cache.read_text())
+        for state in old['files'].values():
+            for key in ('format', 'fast', 'fastBuckets', 'fast_buckets'):
+                state.pop(key, None)
+            for key in ('fast', 'prev_write'):
+                state.get('codex', {}).pop(key, None)
+            if len(state.get('previous') or []) == 6:
+                state['previous'].pop()
+        cache.write_text(json.dumps(old))
+        (sessions / 'deleted.jsonl').unlink()
+        # A counted log replaced by a longer line still being written keeps its counts until there is one to read.
+        (sessions / 'kept.jsonl').rename(sessions / 'aside')
+        (sessions / 'kept.jsonl').write_text('{"padding":"' + 'x' * 5000)
+        assert totals()[1]['requests'] == 6, 'an unfinished log keeps its history'
+        for shorter in ('', '{"pad'):
+            (sessions / 'kept.jsonl').write_text(shorter)
+            assert totals()[1]['requests'] == 6, 'so does one that is now empty or shorter'
+        (sessions / 'aside').replace(sessions / 'kept.jsonl')
+        for _ in range(2):
+            anthropic, codex = totals()
+            assert close(anthropic['estimatedCost'], 0.018) and anthropic['requests'] == 2, anthropic
+            assert codex['requests'] == 6 and codex['totalTokens'] == 9600, ('a deleted log keeps its history', codex)
+            assert close(codex['estimatedCost'], 0.0588 + 0.0414), ('the kept log is read again, once', codex)
+        # A report without the cache-write total leaves it where it was.
+        def partial(total, written):
+            line = tokens(total, 0, 0, 0)
+            if written is not None:
+                line['payload']['info']['total_token_usage']['cache_write_input_tokens'] = written
+            else:
+                del line['payload']['info']['total_token_usage']['cache_write_input_tokens']
+            return line
+        write(sessions / 'partial.jsonl', *codex_lines('partial')[:2], partial(1000, 1000), partial(1100, None), partial(1200, 1000))
+        assert totals()[1]['totalTokens'] == 9600 + 1200
+        # Writes reported after their input are counted as later input arrives, never on top of it.
+        late = [partial(1000, 200), partial(2000, None), partial(2100, 1200)]
+        write(sessions / 'late.jsonl', *codex_lines('late')[:2], *late)
+        codex = totals()[1]
+        assert codex['totalTokens'] == 10800 + 2100, codex
+        written = codex['cacheWriteTokens']
+        with (sessions / 'late.jsonl').open('a') as handle:
+            handle.write(json.dumps(partial(4000, 1200)) + '\n')
+        codex = totals()[1]
+        assert codex['totalTokens'] == 10800 + 4000 and codex['cacheWriteTokens'] == written + 900, codex
+
+        # A request copied into an earlier log moves there when the later log no longer has it.
+        write(projects / 'z.jsonl', claude('shared', 'standard'))
+        before = totals()[0]['requests']
+        write(projects / 'a.jsonl', claude('shared', 'standard'))
+        assert totals()[0]['requests'] == before
+        old = json.loads(cache.read_text())
+        for state in old['files'].values():
+            state.pop('format')
+        cache.write_text(json.dumps(old))
+        write(projects / 'z.jsonl', claude('replacement', 'standard'), claude('replacement', 'standard'))
+        for _ in range(2):
+            assert totals()[0]['requests'] == before + 1, 'the upgrade lost a request two logs share'
+    print('PASS fast mode, cache writes, and upgrading an older cache', flush=True)
+
+
+check_fast_mode()
+
 with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
     temporary = Path(temporary)
     home, data = temporary / 'home', temporary / 'data'
