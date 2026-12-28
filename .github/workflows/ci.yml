@@ -16,7 +16,7 @@ jobs:
         run: swift run BaristaChecks
       - name: CLI, MCP, and hook integration
         run: python3 Tests/agent_integration.py
-      - name: Usage tracking and Cursor hooks
+      - name: Usage tracking and hook setup
         run: python3 Tests/usage_check.py --bin-dir .build/debug
       - name: Website worker (active-user count)
         run: node Tests/worker_check.mjs

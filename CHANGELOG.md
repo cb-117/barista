@@ -9,6 +9,29 @@ new version and date, and start a fresh **Unreleased** section above it.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **One Barista window on Mac.** Dashboard, limits, projects, history, prompts and settings share one window with a sidebar. Open it from the panel, the right-click menu, Finder or Spotlight, or with the global shortcut plus D. Search pages, projects and commands with ⌘K.
+- **Dashboard and Activity.** See what is keeping your Mac awake, and compare usage across agents, models, projects and dates. Rearrange or hide sections. Select a day to see its activity.
+- **Prompt history.** Search the prompts in your Claude Code and Codex logs from the last 30 days. Barista can also save new prompts from Claude Code, Codex, Copilot CLI and Grok Build on your computer. Saving is off until you turn it on for an agent.
+- **More MCP tools.** Agents can check system health, plan forecasts, capacity and spending before starting work. System, usage, prompt and session access are separate permissions, and prompt access starts off. Each connection controls only its own sessions.
+- **MCP setup.** Add or remove Barista’s MCP server for Claude Code, Codex and Copilot CLI in Agents or with `barista mcp install`. Barista leaves a custom server named “barista” alone.
+- **Account nicknames.** Label each Claude, ChatGPT, Copilot or Grok account on this Mac.
+- **Widgets for builds with an App Group.** Small, medium and large Mac widgets (macOS 14 and later) show your timer, active tasks and plan limits, and can start a one-hour timer or stop yours. A Control Center control needs macOS 26. Published releases don’t include them yet.
+- **Windows and Linux dashboard.** Explore sessions, agents, prompts, machine health and usage. Browser views are read-only and hide project folders.
+- **`barista timer` and `barista cancel`** on Mac, Windows and Linux. Start your own timer from a script, or stop several sessions at once.
+- **Notification choices** on Mac, Windows and Linux. Choose timer reminders, finished agent tasks, workload warnings and quiet hours, or mute alerts for an hour. Extend a timer from its reminder.
+- **Links.** `barista://start?minutes=N`, `stop`, `panel`, `usage`, `settings` and `dashboard` work from Shortcuts and scripts. A link never replaces a running timer or starts one longer than 24 hours.
+- **Appearance.** Choose System, Light or Dark in General.
+
+### Changed
+- **Cursor is retired in favor of Grok Build.** Setup no longer connects Cursor. If it’s still connected, disconnect it in Agents. Past Cursor usage stays in your reports.
+- **Shared Mac reports** use only the data you select and anonymous project names by default.
+- **Menu bar.** Click the cup for the panel or hold it to toggle your timer. Choose a compact layout, and show time, agent count or plan usage beside the cup.
+- **Clearer right-click menu** with sections, symbols and plain names.
+- **New icon** on Mac, Windows and Linux.
+
 ## [0.1.6] - 2026-12-27
 
 - **Prices for the newest models.** Built-in prices now cover Claude Opus 5.6, Sonnet 5.6 and Mythos 5.2, plus GPT-6.3 Astra, and correct Sonnet 5.5's cache reads and GPT-5.6 Sol. Previously, only the daily price download had them.

@@ -12,7 +12,8 @@ type HistoryCallback = Box<dyn FnMut(&[SessionCompletion]) + Send>;
 pub struct AwakeSession {
     sessions: Vec<CoffeeLease>,
     history: Vec<SessionCompletion>,
-    // Stop all may exceed the visible history. Remember cancellations for scheduled hours.
+    // A single Stop All can exceed the 20-row history. Keep the most recent
+    // explicit stops in memory so automations still honor those cancellations.
     recent_stops: std::collections::VecDeque<(String, f64)>,
     pub error: Option<String>,
     battery: Option<BatteryState>,
@@ -446,8 +447,45 @@ impl AwakeSession {
     }
 
     fn perform(&mut self, request: ControlRequest) -> Result<Option<CoffeeLease>> {
+        if request.action != ControlAction::Cancel && !request.ids.is_empty() {
+            return Err(CoffeeError::msg("Only cancel accepts a list of sessions."));
+        }
         Ok(match request.action {
             ControlAction::Status | ControlAction::History => None,
+            // Check and start while the app holds the same session lock. A concurrent
+            // click or second request can never replace the first manual timer.
+            ControlAction::Timer => {
+                if request.id.is_some()
+                    || request.title.is_some()
+                    || request.display.is_some()
+                    || request.process_id.is_some()
+                    || request.progress.is_some()
+                    || request.message.is_some()
+                    || request.source.is_some()
+                    || request.max_seconds.is_some()
+                    || request.stop_token.is_some()
+                {
+                    return Err(CoffeeError::msg("The timer accepts only a duration."));
+                }
+                let duration = match request.seconds {
+                    Some(0.0) => None,
+                    Some(seconds @ (900.0 | 3600.0 | 14400.0)) => Some(seconds),
+                    _ => return Err(CoffeeError::msg("Choose a timer preset of 0, 15, 60 or 240 minutes.")),
+                };
+                self.refresh();
+                if self.manual_session().is_some() {
+                    return Err(CoffeeError::msg("A manual timer is already running."));
+                }
+                Some(self.acquire(
+                    "My coffee break",
+                    SessionSource::Manual,
+                    duration,
+                    self.keep_display_awake,
+                    None,
+                    None,
+                    false,
+                )?)
+            }
             ControlAction::Acquire => {
                 let source = if request.source == Some(SessionSource::Command) {
                     SessionSource::Command
@@ -493,6 +531,20 @@ impl AwakeSession {
                 let id = required_id(request.id.as_deref())?;
                 self.extend(&id, seconds)?;
                 self.sessions.iter().find(|s| s.id == id).cloned()
+            }
+            ControlAction::Cancel => {
+                self.refresh();
+                let ids = request.ids;
+                if !(1..=MAX_SESSIONS).contains(&ids.len())
+                    || ids
+                        .iter()
+                        .enumerate()
+                        .any(|(i, id)| !is_uuid(id) || ids[..i].contains(id) || !self.sessions.iter().any(|s| &s.id == id))
+                {
+                    return Err(CoffeeError::msg("Refresh the session list and try again."));
+                }
+                self.finish(&ids, EndReason::Stopped);
+                None
             }
             ControlAction::StopAll => {
                 self.stop(EndReason::Stopped);
@@ -839,6 +891,47 @@ mod tests {
             .unwrap_err();
         assert_eq!(session.sessions()[0].id, lease.id);
         assert_eq!(harness.power.state(), Some(false));
+    }
+
+    #[test]
+    fn cancel_checks_every_target_before_stopping_the_selected_sessions() {
+        let (mut s, _h) = session();
+        let first = agent(&mut s, "Build", 300.0).id;
+        let second = agent(&mut s, "Test", 300.0).id;
+        let late = agent(&mut s, "New", 300.0).id;
+        let cancel = |ids: Vec<&str>| serde_json::from_value::<ControlRequest>(serde_json::json!({"action":"cancel","ids":ids})).unwrap();
+        for ids in [vec![], vec![&first[..], &first], vec![&first, "bad"], vec![&first, &new_id()]] {
+            assert!(!s.handle(cancel(ids)).ok);
+            assert_eq!(s.sessions().len(), 3);
+        }
+        assert!(s.handle(cancel(vec![&first, &second])).ok);
+        assert_eq!(s.sessions().len(), 1);
+        assert_eq!(s.sessions()[0].id, late);
+        assert_eq!(s.history().len(), 2);
+        assert!(s.history().iter().all(|h| h.reason == EndReason::Stopped));
+    }
+
+    #[test]
+    fn manual_control_only_starts_a_missing_timer_and_respects_power_policy() {
+        let (mut s, h) = session();
+        let task = agent(&mut s, "Build", 300.0);
+        let request = |seconds| serde_json::from_value::<ControlRequest>(serde_json::json!({"action":"timer","seconds":seconds})).unwrap();
+        s.set_keep_display_awake(false);
+        assert!(!s.handle(request(45.0)).ok);
+        let started = s.handle(request(900.0)).session.unwrap();
+        assert_eq!(started.source, SessionSource::Manual);
+        assert!(!started.keep_display_awake);
+        assert_eq!(started.expires_at, Some(s.clock() + 900.0));
+        assert!(!s.handle(request(0.0)).ok);
+        assert_eq!(s.manual_session(), Some(&started));
+        s.stop_manual();
+        assert_eq!(s.sessions()[0].id, task.id);
+        *h.battery.lock().unwrap() = Some(BatteryState {
+            on_battery: true,
+            percent: 10,
+        });
+        assert!(!s.handle(request(3600.0)).ok);
+        assert!(!s.is_active());
     }
 
     #[test]

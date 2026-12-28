@@ -8,8 +8,10 @@ if [[ "${1:-}" == "--universal" ]]; then
     architectures=(arm64 x86_64)
     shift
 fi
-mkdir -p build
-staging="$PWD/build/.Barista-stage-$$.app"
+output="$PWD/build"
+if [[ "${BARISTA_VERIFY_BUILD:-}" == 1 ]]; then output="$output/verification"; fi
+mkdir -p "$output"
+staging="$output/.Barista-stage-$$.app"
 trap 'rm -rf "$staging"' EXIT
 launcher="$staging/Contents/Library/LoginItems/BaristaLauncher.app"
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Helpers" "$staging/Contents/Resources" "$launcher/Contents/MacOS"
@@ -39,27 +41,58 @@ for plist in "$staging/Contents/Info.plist" "$launcher/Contents/Info.plist"; do
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $version" "$plist"
 done
 cp docs/AGENTS.md "$staging/Contents/Resources/AgentGuide.md"
+# Vendor logos for a local build only (git-ignored; their owners' permission is needed to ship them).
+# Without them the app shows generic symbols.
+if [[ "${BARISTA_LOCAL_LOGOS:-0}" == 1 && -d LocalAssets/Logos ]] && \
+   [[ "${BARISTA_SIGN_IDENTITY:--}" == "-" || "${BARISTA_SIGN_IDENTITY:--}" == "Apple Development:"* ]]; then
+    mkdir -p "$staging/Contents/Resources/Logos"
+    for logo in LocalAssets/Logos/{claude,github-*,openai-*,grok-*}.png(N); do
+        cp "$logo" "$staging/Contents/Resources/Logos/"
+    done
+fi
 # Ad-hoc by default. Set BARISTA_SIGN_IDENTITY (e.g. "Developer ID Application: …") to sign for
 # distribution; that adds a secure timestamp, which notarization requires.
 identity="${BARISTA_SIGN_IDENTITY:--}"
 sign_flags=(--force --sign "$identity" --options runtime)
-[[ "$identity" == "-" ]] || sign_flags+=(--timestamp)
+[[ "$identity" == "-" || "$identity" == "Apple Development:"* ]] || sign_flags+=(--timestamp)
 codesign "${sign_flags[@]}" "$staging/Contents/Helpers/barista"
 codesign "${sign_flags[@]}" "$launcher"
-codesign "${sign_flags[@]}" "$staging"
+
+# Widgets need an App Group shared by the app and the extension, and a real signing identity.
+# Set BARISTA_APP_GROUP (e.g. "TEAMID.com.connorbescos.barista") to build them; otherwise they're skipped.
+app_group="${BARISTA_APP_GROUP:-}"
+if [[ -n "$app_group" ]]; then
+    [[ "$identity" != "-" ]] || { print -u2 "Widgets need BARISTA_SIGN_IDENTITY (ad-hoc signing can't use an App Group)"; exit 1; }
+    command -v xcodegen >/dev/null || { print -u2 "Widgets need xcodegen (brew install xcodegen)"; exit 1; }
+    xcodegen generate --quiet --spec Widgets/project.yml
+    xcodebuild -quiet -project Widgets/BaristaWidgets.xcodeproj -scheme BaristaWidgets -configuration Release \
+        -derivedDataPath .build/widgets ARCHS="${architectures[*]}" ONLY_ACTIVE_ARCH=NO \
+        MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$version" BARISTA_APP_GROUP="$app_group" build
+    mkdir -p "$staging/Contents/PlugIns"
+    cp -R .build/widgets/Build/Products/Release/BaristaWidgets.appex "$staging/Contents/PlugIns/"
+    /usr/libexec/PlistBuddy -c "Add :BaristaAppGroup string $app_group" "$staging/Contents/Info.plist"
+    for name in Barista BaristaWidgets; do
+        sed "s/\$(BARISTA_APP_GROUP)/$app_group/" "Support/$name.entitlements" > "build/.$name-$$.entitlements"
+    done
+    codesign "${sign_flags[@]}" --entitlements "build/.BaristaWidgets-$$.entitlements" "$staging/Contents/PlugIns/BaristaWidgets.appex"
+    codesign "${sign_flags[@]}" --entitlements "build/.Barista-$$.entitlements" "$staging"
+    rm -f build/.Barista-$$.entitlements build/.BaristaWidgets-$$.entitlements
+else
+    codesign "${sign_flags[@]}" "$staging"
+fi
 
 # Swap complete bundles; never overwrite a running executable in place.
-if [[ -e "$PWD/build/Barista.app" ]]; then
-    previous="$PWD/build/.Barista-previous-$$.app"
-    mv "$PWD/build/Barista.app" "$previous"
-    if ! mv "$staging" "$PWD/build/Barista.app"; then
-        mv "$previous" "$PWD/build/Barista.app"
+if [[ -e "$output/Barista.app" ]]; then
+    previous="$output/.Barista-previous-$$.app"
+    mv "$output/Barista.app" "$previous"
+    if ! mv "$staging" "$output/Barista.app"; then
+        mv "$previous" "$output/Barista.app"
         exit 1
     fi
     rm -rf "$previous"
 else
-    mv "$staging" "$PWD/build/Barista.app"
+    mv "$staging" "$output/Barista.app"
 fi
-ln -sfn Barista.app/Contents/Helpers/barista "$PWD/build/barista"
-print "Built: $PWD/build/Barista.app ($version)"
-print "Agent CLI: $PWD/build/barista"
+ln -sfn Barista.app/Contents/Helpers/barista "$output/barista"
+print "Built: $output/Barista.app ($version)"
+print "Agent CLI: $output/barista"

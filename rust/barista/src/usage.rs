@@ -1,8 +1,10 @@
 //! Token and session usage for Claude Code, Codex, and Cursor, read from files on this computer.
 //! The specification is docs/USAGE.md; the Swift app implements the same rules.
+mod desktop;
 use crate::hooks::write_atomically;
 use crate::models::{format_date, now, parse_date, to_json, VERSION};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
+pub use desktop::desktop_index;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1365,6 +1367,13 @@ fn period_json(snapshot: &Snapshot, period: Period, start: Option<f64>, roots: &
             total.add_tokens(entry);
             models.entry(entry.model.clone()).or_default().add_tokens(entry);
         }
+        let spans = snapshot
+            .activity
+            .iter()
+            .filter(|row| row.agent == agent)
+            .flat_map(|row| row.runs.iter().copied())
+            .collect();
+        total.active = clipped_seconds(&joined(spans), start.map(|s| s.floor() as i64), now.floor() as i64) as f64;
         let mut value = total.json(("agent", json!(agent)), false);
         value["name"] = json!(name);
         value["models"] = Value::Array(sorted_models(models, false));

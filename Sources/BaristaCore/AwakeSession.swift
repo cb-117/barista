@@ -287,8 +287,20 @@ public final class AwakeSession: ObservableObject {
     public func handle(_ request: ControlRequest) -> ControlReply {
         do {
             var lease: CoffeeLease?
+            guard request.action == .cancel || request.ids?.isEmpty != false else {
+                throw CoffeeError.message("Only cancel accepts a list of sessions.")
+            }
             switch request.action {
             case .status, .history: break
+            case .timer: lease = try startTimer(request)
+            case .cancel:
+                refresh()
+                let ids = request.ids ?? []
+                guard (1...64).contains(ids.count), Set(ids).count == ids.count,
+                      ids.allSatisfy({ id in sessions.contains { $0.id == id } }) else {
+                    throw CoffeeError.message("Refresh the session list and try again.")
+                }
+                finish(ids: Set(ids), reason: .stopped)
             case .acquire:
                 let source: SessionSource = request.source == .command ? .command : .agent
                 if let token = request.stopToken, token != stopToken {
@@ -311,6 +323,20 @@ public final class AwakeSession: ObservableObject {
             }
             return ControlReply(ok: true, session: lease, state: snapshot())
         } catch { return ControlReply(ok: false, state: snapshot(), error: error.localizedDescription) }
+    }
+
+    /// Checks and starts in one step, so a second request never replaces the first timer.
+    private func startTimer(_ request: ControlRequest) throws -> CoffeeLease {
+        guard request.id == nil, request.title == nil, request.display == nil, request.processID == nil,
+              request.progress == nil, request.message == nil, request.source == nil, request.maxSeconds == nil,
+              request.stopToken == nil else { throw CoffeeError.message("The timer accepts only a duration.") }
+        guard let seconds = request.seconds, [0, 900, 3600, 14400].contains(seconds) else {
+            throw CoffeeError.message("Choose a timer preset of 0, 15, 60 or 240 minutes.")
+        }
+        refresh()
+        guard manualSession == nil else { throw CoffeeError.message("A manual timer is already running.") }
+        return try acquire(title: "My coffee break", source: .manual, duration: seconds == 0 ? nil : seconds,
+                           display: keepDisplayAwake)
     }
 
     private func validateDuration(_ duration: TimeInterval) throws {

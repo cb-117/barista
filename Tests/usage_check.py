@@ -710,17 +710,18 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
     def hooks_cmd(*args):
         return run(empty, fresh, 'hooks', *args, '--agent', 'cursor', '--settings', str(settings)).stdout
     assert hooks_cmd('status').startswith('Not connected')
-    hooks_cmd('install'); hooks_cmd('install')
-    config = json.loads(settings.read_text())
-    assert config['version'] == 1
-    for event in ['beforeSubmitPrompt', 'postToolUse', 'afterAgentResponse', 'stop', 'sessionEnd']:
-        ours = [h for h in config['hooks'][event] if h['command'].endswith(' hook --agent cursor')]
-        assert len(ours) == 1 and ours[0]['timeout'] == 10, (event, config)
-    assert {'command': './hooks/audit.sh'} in config['hooks']['stop']
-    assert hooks_cmd('status').startswith('Connected')
+    refused = run(empty, fresh, 'hooks', 'install', '--agent', 'cursor', '--settings', str(settings), ok=False)
+    assert 'Grok Build' in refused.stderr and '--agent cursor' not in settings.read_text(), refused
+    # Hooks an earlier version connected can still be checked and removed.
+    def connected(**hooks):
+        ours = {'command': f"'{cli}' hook --agent cursor", 'timeout': 10}
+        events = ['beforeSubmitPrompt', 'postToolUse', 'afterAgentResponse', 'stop', 'sessionEnd']
+        settings.write_text(json.dumps({'version': 1, 'hooks': {e: hooks.get(e, []) + [ours] for e in events}}))
+    connected(stop=[{'command': './hooks/audit.sh'}])
+    assert not hooks_cmd('status').startswith('Not connected')
     hooks_cmd('uninstall')
     assert json.loads(settings.read_text()) == {'version': 1, 'hooks': {'stop': [{'command': './hooks/audit.sh'}]}}
-    settings.unlink(); hooks_cmd('install'); hooks_cmd('uninstall')
+    connected(); hooks_cmd('uninstall')
     assert not settings.exists(), 'a hooks.json that held only Barista hooks is removed'
     claude_settings = temporary / 'claude-settings.json'
     original = {'theme': 'dark', 'statusLine': {'type': 'command', 'command': 'echo hi', 'padding': 1}}
@@ -772,12 +773,14 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
     print('PASS compatibility: unlabeled 0.0.7 Codex hooks still report connected', flush=True)
 
     if os.name == 'nt':
-        print('PASS Cursor hook installer: preserves other hooks, idempotent, clean uninstall (setup check skipped on Windows)', flush=True)
+        print('PASS retired Cursor hooks: new connections refused, old ones removed cleanly (setup check skipped on Windows)', flush=True)
         print('All usage checks passed.', flush=True)
         raise SystemExit(0)
     (empty / '.cursor').mkdir()
+    (empty / '.grok').mkdir(exist_ok=True)
     setup = run(empty, fresh, 'setup', '--socket', str(temporary / 'none' / 'control.sock'), '--no-launch', ok=False)
-    assert 'Connected Cursor' in setup.stdout, setup
-    assert (empty / '.cursor' / 'hooks.json').exists()
-    print('PASS Cursor hook installer: preserves other hooks, idempotent, clean uninstall, setup finds Cursor', flush=True)
+    assert 'Connected Grok Build' in setup.stdout and 'Connected Cursor' not in setup.stdout, setup
+    assert (empty / '.grok' / 'hooks' / 'barista.json').exists()
+    assert not (empty / '.cursor' / 'hooks.json').exists()
+    print('PASS retired Cursor hooks: new connections refused, old ones removed cleanly, setup connects Grok Build and skips legacy Cursor', flush=True)
     print('All usage checks passed.', flush=True)

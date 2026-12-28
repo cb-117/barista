@@ -252,6 +252,8 @@ from the window length: 300 minutes → `5-hour`, 10080 → `Weekly`, otherwise 
 day) or `N-day`. Claude's `five_hour` is 300 minutes and `seven_day` 10080; the desktop app's `fh` and
 `sd` likewise.
 
+The `limits` array contains the available plans, windows and reset estimates. Missing windows indicate unavailable data. They do not imply unused capacity. An estimate can change as more requests arrive.
+
 ### Pace
 
 A percentage alone doesn't say whether a window will run out before it resets. Every window also
@@ -434,7 +436,7 @@ JSON (keys sorted, like every Barista reply):
 - `cacheWriteTokens` = 5-minute + 1-hour writes. `totalTokens` = input + output + cache read + cache write.
 - `estimatedCost` is `null` when the entry has tokens and none of them are priced, and for Cursor;
   otherwise the priced part's cost rounded to 6 decimals. Period `estimatedCost` sums the agents' non-null
-  costs. `turns`/`activeSeconds` are 0 for Claude and Codex; token fields are 0 for Cursor.
+  costs. Claude and Codex report active seconds from merged activity intervals across projects. Their `turns` field stays zero. Legacy Cursor records lack token counts.
 - Human output shows tokens as `950`, `12.4K`, `3.1M`, `1.2B`, and cost as `~$9.87` (`<$0.01` when
   positive but under a cent, `no price` when nothing is priced).
 
@@ -489,43 +491,17 @@ with `textContent`, never as HTML.
 
 ### In Barista's window
 
-The same page (with the placeholder left as `null`) is Barista's **Projects** and **History** views: on a
-Mac, tabs of the Usage & Limits window (a `WKWebView`; Overview is native); on Windows, the usage window
-opened from the panel's **Projects & history** button, the panel's 7-day chart, or the tray menu (WebView2).
-Linux, and Windows without WebView2, open the file in the browser instead. In the window:
+The Mac workspace uses native tables, charts and inspectors. Select a date, project, agent or model to narrow a report. Sharing uses a separate projection of the selected rows. Project labels are anonymous by default. Including names never includes full folder paths. HTML, CSV, PDF and image exports exclude prompt texts, other periods, account data and session details.
 
-- The page detects its host (`window.webkit.messageHandlers.barista` on a Mac, `window.chrome.webview`
-  on Windows), hides the browser-only header (Mac) or turns it into tabs, period, and Export (Windows),
-  and posts `{"cmd": "ready"}`. Barista then sends messages to `window.barista.receive` (Mac:
-  `evaluateJavaScript`; Windows: `PostWebMessageAsJson`):
-  `{"type": "data", "report": <report JSON, all four periods>, "period": "<id>"}` (again whenever the
-  numbers change: at most once a minute while the window is open), `{"type": "period", "id"}`,
-  `{"type": "view", "id": "projects"|"history"}`, `{"type": "exporting", "on": bool}` (show every
-  section on a solid background, for an image or PDF), `{"type": "export-csv"}`, `{"type": "copied"}`, and
-  `{"type": "saved", "text"}`. A redraw keeps the period, selected day, measure, open rows, and scroll.
-- The page sends `{"cmd": "period"|"view", "id"}`, `{"cmd": "copy", "text"}` (right-click on a number,
-  name, or folder; at most 10,000 characters), `{"cmd": "open-folder", "path"}` (Barista opens it only if
-  the current report lists that project folder and it exists), and `{"cmd": "export", "format":
-  "csv", "filename", "text"}` or `{"cmd": "export", "format": "html"|"pdf"|"browser", "period"}`
-  (Windows; on a Mac the toolbar's Export menu does these).
-- The page loads once from a string; Barista cancels every other navigation and new window, and only
-  accepts messages from that page (`about:blank`).
+The Windows WebView2 dashboard and the Linux browser dashboard reuse the HTML template. Period, metric and table filters apply to the current view. The browser receives opaque project identifiers and cannot open folders. The loopback listener accepts a single initial navigation, then checks the host, origin and a private page header for refresh requests. Refreshes end after inactivity, a new launch or an hour. To share, use the export actions in the page. Keep the private file written by `barista report` on your own computer.
 
-**Projects** shows the totals, time (or tokens, or cost) per project, and the project table; **History**
-shows the totals, active time per day, time per project, and the agent table. **Selecting a day** in the
-chart shows only that day in the totals, the per-project bars, and the table (each project's day entry;
-sessions and requests aren't kept per day, so they show `—`); select it again, press Escape, or use
-**Show the whole period** to go back.
+## Prompts
 
-**CSV** (built by the page, so every platform matches): one row per project for the period or day showing,
-columns `Project, Folder, Period, Active minutes, Sessions, Requests, Cursor turns, Tokens, Estimated cost
-(USD)`, CRLF line ends, fields quoted when they hold `"`, `,`, or a line break, and a `'` put before any
-field starting with `=`, `+`, `-`, `@`, tab, or carriage return so spreadsheets don't run it. The file is
-named `barista-usage-<period or day>-<YYYY-MM-DD>.csv`. In a browser the page offers **Download CSV**.
+The dashboard’s **Prompts** screen on Windows and Linux asks for prompts when you open it or choose **Refresh**. It shows the newest from the last 30 days: up to 1,000 prompts, 20,000 characters each and about 6 MB in total. Prompt text stays out of the report data, so exports never contain it. Privacy mode sends none and drops what is on screen. To delete the copies Barista saved, choose **Clear saved prompts** in Settings. Claude Code’s and Codex’s own logs stay.
 
-**Exports:** web page (the standalone report, as `barista report` writes it), CSV, PDF (the whole
-report; on Windows through WebView2's printing, light colors), and on a Mac also an image (the PDF drawn at
-2×) and **Share** (the web page).
+## Session reminders
+
+With notifications on, these are separate choices: completed agent tasks (default on), a reminder five minutes before your own timer ends (default off), and workload warnings (default off). Workload warnings cover five agents running at once and a day with unusually high token use. The Mac also warns about heat and lets you change the number of agents. The timer reminder’s button adds 15 minutes to that timer only. Mute, focus and quiet hours silence everything except battery protection.
 
 ## Weekly summary
 

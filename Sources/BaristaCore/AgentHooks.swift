@@ -9,6 +9,16 @@ import Foundation
 public enum HookAgent: String, CaseIterable, Sendable {
     case claude, codex, cursor, copilot, grok
 
+    /// Retain the old identifier for historical records and explicit hook removal.
+    public static let supported: [HookAgent] = [.claude, .codex, .copilot, .grok]
+    public var isSupported: Bool { Self.supported.contains(self) }
+    /// Cursor can no longer be connected. Its old hooks still work, and can be checked and removed.
+    public func requireSupport() throws {
+        guard isSupported else {
+            throw CoffeeError.message("\(displayName) is no longer supported. Use Grok Build instead: barista setup --agent grok")
+        }
+    }
+
     public var displayName: String {
         switch self {
         case .claude: "Claude Code"
@@ -102,7 +112,7 @@ public enum AgentHooks {
         var command = command.hasPrefix("& ") ? String(command.dropFirst(2)) : command
         if let range = command.range(of: " --event ", options: .backwards),
            command[..<range.lowerBound].hasSuffix(" hook --agent copilot"),
-           HookAgent.copilot.events.contains(String(command[range.upperBound...])) { command = String(command[..<range.lowerBound]) }
+           case let event = command[range.upperBound...], !event.isEmpty, event.allSatisfy({ $0.isLetter }) { command = String(command[..<range.lowerBound]) }
         guard let suffix = HookAgent.allCases.map({ " " + $0.hookArguments }).first(where: command.hasSuffix) else { return false }
         return isBarista(String(command.dropLast(suffix.count)))
     }
@@ -232,6 +242,7 @@ public enum AgentHooks {
             let result = try change(try parse(original, path: url.path))
             if case .keep = result { return }
             guard (try? Data(contentsOf: url)) == original else { continue }
+            if original != nil { try ConfigurationBackup.save(url) }
             switch result {
             case .keep: return
             case .delete: try FileManager.default.removeItem(at: url)

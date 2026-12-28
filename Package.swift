@@ -7,10 +7,15 @@ let package = Package(
     products: [
         .executable(name: "BaristaApp", targets: ["Barista"]),
         .executable(name: "barista", targets: ["BaristaCLI"]),
-        .executable(name: "BaristaLauncher", targets: ["BaristaLauncher"])
+        .executable(name: "BaristaLauncher", targets: ["BaristaLauncher"]),
+        // For the widget extension's Xcode project (Widgets/project.yml).
+        .library(name: "BaristaCore", targets: ["BaristaCore"]),
+        // Models shared by the app and its widgets.
+        .library(name: "BaristaShared", targets: ["BaristaShared"])
     ],
     targets: [
-        .target(name: "BaristaCore"),
+        .target(name: "BaristaShared"),
+        .target(name: "BaristaCore", dependencies: ["BaristaShared"]),
         .executableTarget(name: "Barista", dependencies: ["BaristaCore"]),
         .executableTarget(name: "BaristaCLI", dependencies: ["BaristaCore"]),
         .executableTarget(name: "BaristaLauncher"),

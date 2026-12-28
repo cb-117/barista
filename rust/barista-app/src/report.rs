@@ -225,7 +225,7 @@ impl ReportWindow {
                 hwnd,
                 state: Rc::new(RefCell::new(State::default())),
                 sender,
-                view: RefCell::new("projects".into()),
+                view: RefCell::new("dashboard".into()),
                 period: Cell::new(Period::Week),
                 sent: Cell::new(None),
                 pending: RefCell::new(None),
@@ -245,7 +245,7 @@ impl ReportWindow {
 
     /// Opens (or brings forward) the window on `view` ("projects" or "history") and, if given, a period.
     pub fn show(&self, view: Option<&str>, period: Option<Period>) {
-        if let Some(view) = view.filter(|v| matches!(*v, "projects" | "history")) {
+        if let Some(view) = view.filter(|v| crate::desktop::valid_view(v)) {
             *self.view.borrow_mut() = view.to_string();
         }
         if let Some(period) = period {
@@ -333,11 +333,11 @@ impl ReportWindow {
             let (Some(usage), Some(updated)) = (state.usage.as_ref(), state.usage_updated) else {
                 return;
             };
-            if self.sent.get() == Some(updated) {
+            if self.sent.get().is_some_and(|sent| sent >= updated && sent.elapsed().as_secs() < 3) {
                 return;
             }
-            self.sent.set(Some(updated));
-            serde_json::json!({"type": "data", "report": usage, "period": self.period.get().id()})
+            self.sent.set(Some(std::time::Instant::now()));
+            serde_json::json!({"type": "data", "report": crate::desktop::report(&state, usage), "period": self.period.get().id()})
         };
         self.post(&message);
     }
@@ -357,14 +357,28 @@ impl ReportWindow {
                 }
             }
             "view" => {
-                if let Some(view) = message["id"].as_str().filter(|v| matches!(*v, "projects" | "history")) {
+                if let Some(view) = message["id"].as_str().filter(|v| crate::desktop::valid_view(v)) {
                     *self.view.borrow_mut() = view.to_string();
                 }
             }
             "copy" => {
                 let text = message["text"].as_str().unwrap_or("");
-                if !text.is_empty() && text.len() <= 10_000 && crate::menu::copy(text).is_ok() {
+                if !text.is_empty() && text.len() <= 100_000 && crate::menu::copy(text).is_ok() {
                     self.post(&serde_json::json!({"type": "copied"}));
+                }
+            }
+            "prompts" => {
+                // Reading logs can take a while: do it on its own thread, then answer from here.
+                let (app, sender) = (app.clone(), self.sender.clone());
+                std::thread::spawn(move || {
+                    let message = crate::desktop::prompts_message(&app);
+                    let _ = sender.send(UserEvent::Report(serde_json::json!({"cmd": "prompts-read", "message": message})));
+                });
+            }
+            // From that thread (the page can't send this: see `configure`).
+            "prompts-read" => {
+                if !lock(app).prefs.privacy_mode {
+                    self.post(&message["message"]);
                 }
             }
             "open-folder" => {
@@ -418,11 +432,13 @@ impl ReportWindow {
                 (Pending::Csv(text.to_string()), name, "CSV (comma-separated values)", "*.csv", "csv")
             }
             "html" => {
-                let page = lock(app)
-                    .usage
-                    .as_ref()
-                    .map(|usage| barista_core::usage::report_page(usage, period));
-                let Some(page) = page else { return };
+                let selected = &message["selection"];
+                if selected["id"].as_str() != Some(period.id()) || !selected["projects"].is_array() {
+                    return;
+                }
+                let report = serde_json::json!({"periods":[selected], "generatedAt":barista_core::models::format_date(barista_core::models::now()),
+                    "estimateNote":"Costs are API list price estimates. Subscription charges are separate."});
+                let page = barista_core::usage::report_page(&report, period);
                 (Pending::Html(page), format!("{stem}.html"), "Web page", "*.html", "html")
             }
             "pdf" => (Pending::Pdf, format!("{stem}.pdf"), "PDF", "*.pdf", "pdf"),
@@ -666,7 +682,7 @@ fn configure(
                 if let Ok(message) = serde_json::from_str::<serde_json::Value>(&json) {
                     if matches!(
                         message["cmd"].as_str(),
-                        Some("ready" | "period" | "view" | "copy" | "open-folder" | "export" | "exporting-ready")
+                        Some("ready" | "period" | "view" | "copy" | "prompts" | "open-folder" | "export" | "exporting-ready")
                     ) {
                         let _ = message_sender.send(UserEvent::Report(message));
                     }
