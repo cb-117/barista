@@ -412,7 +412,7 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
         run(home, data, 'statusline', stdin=json.dumps({'model': {'display_name': 'Opus'}, 'rate_limits': nothing}))
     assert report(home, data)['limits'][0]['source'] == 'Claude account', 'an empty reply keeps the usable limits'
     # A login replaced since it was read (by signing in again) is read once more, not reported as refused.
-    if '/rust/' not in str(cli):  # Only the Mac app remembers a login between requests.
+    if 'rust' not in Path(cli).parts:  # Only the Mac app remembers a login between requests.
         served['status'] = 401
         served['replace'] = lambda: credentials.write_text(credentials.read_text().replace('test-token-123', 'test-token-456'))
         run(home, data, 'limits', 'refresh', extra=account_env)
