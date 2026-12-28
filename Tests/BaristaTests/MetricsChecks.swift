@@ -6,7 +6,7 @@ func metricsChecks() {
     let monitor = SystemMonitor()
     let first = monitor.sample()
     // user, system, idle, nice for one core; the idle counter wraps past 32 bits.
-    precondition(SystemMonitor.cpuPercent(from: [10, 0, .max - 9, 0], to: [40, 0, 60, 0]) == 30, "Wrapped counters still give a percentage")
+    precondition(SystemMonitor.cpuPercent(from: [10, 0, UInt32.max - 9, 0], to: [40, 0, 60, 0]) == 30, "Wrapped counters still give a percentage")
     precondition(first.cpuPercent == nil, "The first sample has no CPU baseline")
     var spin = 0.0
     for index in 0..<2_000_000 { spin += sqrt(Double(index)) }
