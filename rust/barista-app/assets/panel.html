@@ -592,11 +592,11 @@ function renderSettings(root) {
   const battery = el("select", { "aria-label": "Battery protection", onchange: (event) => send(`battery:${event.target.value}`) },
     [0, 10, 15, 20, 30].map((value) => el("option", { value: String(value), selected: p.batteryThreshold === value }, value === 0 ? "Never" : `${value}%`)));
   const agentRows = (state.agents || []).map((agent) => {
-    if (agent.key === "cursor") return settingRow(agent.name, "No longer supported. Grok Build takes its place", button("small-button", "Disconnect", "disconnect:cursor"));
     const hint = { connected: "Keeps your PC awake while it works", moved: "Incomplete or points to another copy", disconnected: "Not connected", notFound: "Not set up for this user" }[agent.status];
     const control = agent.status === "connected" ? button("small-button", "Disconnect", `disconnect:${agent.key}`)
       : agent.status === "notFound" ? null
-      : button("small-button accent", agent.status === "moved" ? "Repair" : "Connect", `connect:${agent.key}`);
+      : agent.status === "moved" ? el("span", null, button("small-button", "Disconnect", `disconnect:${agent.key}`), " ", button("small-button accent", "Repair", `connect:${agent.key}`))
+      : button("small-button accent", "Connect", `connect:${agent.key}`);
     return settingRow(agent.name, hint, control);
   });
   const history = (state.history || []).map((event) => el("div", { class: "history" }, el("span", { text: `${event.title} · ${event.reason}` }), el("span", { text: relative(event.endedAt) })));

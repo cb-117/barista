@@ -85,8 +85,11 @@ final class MainNavigation: ObservableObject {
         }
     }
 
-    /// The seven days from `start`.
-    func week(from start: Date) {
+    /// The seven days from a local date (yyyy-MM-dd), the same ones wherever you've travelled since.
+    func week(from monday: String) {
+        let parts = monday.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3,
+              let start = Calendar(identifier: .gregorian).date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return }
         var week = UsageQuery(range: .custom)
         week.from = start
         week.through = Calendar.current.date(byAdding: .day, value: 6, to: start) ?? start

@@ -307,6 +307,9 @@ pub fn build(app: &Shared) -> Model {
             enabled: !id.is_empty(),
         });
         signature.push(text);
+        if *status == AgentStatus::Moved {
+            settings.push(item(&format!("disconnect:{key}"), &format!("{name}: Disconnect")));
+        }
     }
     let extra = crate::desktop::settings(state);
     signature.push(format!("{extra:?}"));

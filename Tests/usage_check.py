@@ -358,12 +358,14 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
                 self.wfile.write(body)
                 return
             served['count'] += 1
+            if served.get('during'):
+                served.pop('during')()
             served['auth'] = self.headers.get('Authorization'); served['beta'] = self.headers.get('anthropic-beta')
             self.send_response(served['status']); self.send_header('Content-Type', 'application/json')
             if served['status'] == 302:
                 self.send_header('Location', '/elsewhere')
             self.end_headers()
-            self.wfile.write(body if served['status'] == 200 else b'{"error":"nope"}')
+            self.wfile.write(served.get('body', body) if served['status'] == 200 else b'{"error":"nope"}')
             if served.get('replace'):
                 served.pop('replace')(); served['status'] = 200
         def log_message(self, *args): pass
@@ -411,6 +413,13 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
     for nothing in ({}, {'five_hour': None}, {'limits': []}):
         run(home, data, 'statusline', stdin=json.dumps({'model': {'display_name': 'Opus'}, 'rate_limits': nothing}))
     assert report(home, data)['limits'][0]['source'] == 'Claude account', 'an empty reply keeps the usable limits'
+    # Nor does the account's own reply, while the last limits are still open.
+    before = (data / 'claude-account-limits.json').read_text()
+    for nothing in ({'limits': []}, {'limits': [], 'spend': {'enabled': True, 'percent': 10}}):
+        served.update(status=200, body=json.dumps(nothing).encode())
+        run(home, data, 'limits', 'refresh', extra=account_env)
+        assert (data / 'claude-account-limits.json').read_text() == before, 'a reply without plan limits keeps them'
+    served.pop('body'); served['count'] = 2
     # A login replaced since it was read (by signing in again) is read once more, not reported as refused.
     if 'rust' not in Path(cli).parts:  # Only the Mac app remembers a login between requests.
         served['status'] = 401
@@ -420,7 +429,17 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
         served['status'] = 401
         run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
         assert served['count'] == 5, 'the same refused login is not sent twice'
-        write_credentials(int((time.time() + 3600) * 1000)); served['count'] = 2
+        # Signing in while another process asks with the old login: its reply is dropped, and so is anything older.
+        write_credentials(int((time.time() + 3600) * 1000)); served['status'] = 200
+        marker = data / 'claude-sign-in'
+        served['during'] = lambda: marker.write_text('0 another-sign-in')
+        dropped = run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
+        assert 'login changed' in dropped.stdout + dropped.stderr, dropped
+        assert (data / 'claude-account-limits.json').read_text() == before
+        marker.write_text(f'{int(time.time()) + 60} later')
+        assert not report(home, data)['limits'][0]['available'], 'limits seen before signing in may be another account\'s'
+        marker.unlink()
+        served['count'] = 2
     served['status'] = 302
     run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
     assert served['count'] == 3 and 'followed' not in served, f'a redirect is never followed: {served}'

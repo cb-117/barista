@@ -534,6 +534,7 @@ Windows, where Cursor runs hooks through PowerShell.
 | `stop` | Record a stop; release the lease | `{}` |
 | `sessionEnd` | Release the lease | `{}` |
 
-Leases are keyed `cursor-<conversation_id>` and titled `Grok Build · <first workspace root's folder>`.
+Leases are keyed `cursor-<conversation_id>` (`grok-<session>` when the `grok` CLI runs these hooks, the same
+lease as its own) and titled `Grok Build · <first workspace root's folder>`.
 Uninstalling removes only Barista's entries and deletes `hooks.json` if nothing but `"version"` remains
 (unless it's a symlink).

@@ -371,6 +371,15 @@ pub fn installed_commands(agent: HookAgent, settings: Option<&Path>) -> Vec<Stri
     found
 }
 
+/// Whether the agent's own file has a Barista hook for this event.
+fn handles(event: &str, agent: HookAgent) -> bool {
+    read(&agent.default_settings()).is_ok_and(|root| {
+        root.get("hooks")
+            .and_then(Value::as_object)
+            .is_some_and(|hooks| !our_entries(hooks, event).is_empty())
+    })
+}
+
 /// True when every event Barista needs runs exactly this CLI, with tool events matching all tools.
 pub fn is_fully_installed(cli_path: &str, agent: HookAgent, settings: Option<&Path>) -> bool {
     let url = settings.map(Path::to_path_buf).unwrap_or_else(|| agent.default_settings());
@@ -908,16 +917,17 @@ impl AgentHook {
             return;
         }
         // The grok CLI can run ~/.cursor hooks as well as its own; its own handles the session, if it's complete.
-        let duplicate = self.agent == HookAgent::Cursor
-            && is_grok_session(event.as_ref())
-            && is_fully_installed(&crate::connection::current_executable().to_string_lossy(), HookAgent::Grok, None);
+        let grok_cli = self.agent == HookAgent::Cursor && is_grok_session(event.as_ref());
+        let duplicate = grok_cli && is_fully_installed(&crate::connection::current_executable().to_string_lossy(), HookAgent::Grok, None);
         let name = if self.agent == HookAgent::Copilot {
             self.event_name.as_deref()
         } else {
             event.as_ref().and_then(|e| e["hook_event_name"].as_str())
         };
         if let (Some(event), Some(name)) = (&event, name) {
-            if !duplicate && name == self.agent.events()[0] {
+            // With incomplete CLI hooks both files may run: one saves the prompt, and both share one lease.
+            let saved_by_cli = duplicate || (grok_cli && handles("UserPromptSubmit", HookAgent::Grok));
+            if !saved_by_cli && name == self.agent.events()[0] {
                 if let Some(text) = event["prompt"].as_str() {
                     let folder = event["workspace_roots"][0]
                         .as_str()
@@ -935,7 +945,7 @@ impl AgentHook {
         }
         if self.agent == HookAgent::Cursor {
             if !duplicate {
-                self.handle_cursor(event.as_ref(), name);
+                self.handle_cursor(event.as_ref(), name, grok_cli);
             }
             // Cursor reads JSON from every hook; a prompt hook must say whether to continue.
             if name == Some("beforeSubmitPrompt") {
@@ -962,7 +972,7 @@ impl AgentHook {
 
     /// Cursor sends `conversation_id`, `generation_id`, `model`, and `workspace_roots`. Prompts and
     /// stops are recorded for usage tracking even when Barista isn't running.
-    fn handle_cursor(&self, event: Option<&Value>, name: Option<&str>) {
+    fn handle_cursor(&self, event: Option<&Value>, name: Option<&str>, grok_cli: bool) {
         let (Some(event), Some(name)) = (event, name) else { return };
         let Some(conversation) = event.get("conversation_id").and_then(Value::as_str) else {
             return;
@@ -980,7 +990,12 @@ impl AgentHook {
             "stop" => crate::usage::record_cursor("stop", conversation, generation, text("model"), root, text("status")),
             _ => {}
         }
-        let Some(key) = HookLeaseStore::key(&format!("cursor-{conversation}")) else {
+        let lease = if grok_cli {
+            format!("grok-{}", event.get("session_id").and_then(Value::as_str).unwrap_or(conversation))
+        } else {
+            format!("cursor-{conversation}")
+        };
+        let Some(key) = HookLeaseStore::key(&lease) else {
             return;
         };
         let store = HookLeaseStore::new(&self.socket_path);

@@ -121,7 +121,7 @@ final class AppRuntime: ObservableObject {
     var onShowDashboard: (() -> Void)?
     var onShowUsage: ((UsageTab?) -> Void)?
     /// The weekly summary's notification opens the week it reported.
-    var onShowWeek: ((Date) -> Void)?
+    var onShowWeek: ((String) -> Void)?
     /// "Claude 24% · ChatGPT 6%": each plan's most-used current window, for the panel.
     var limitsSummary: String? {
         let parts = (usage?.limits ?? []).compactMap { plan -> String? in
@@ -840,7 +840,7 @@ final class AppRuntime: ObservableObject {
         let content = UNMutableNotificationContent()
         content.title = "Your week in Barista"
         content.body = privacyMode ? "Your private weekly summary is ready in Barista." : summary.text
-        content.userInfo = ["open": "history", "week": summary.weekStart.timeIntervalSince1970]
+        content.userInfo = ["open": "history", "week": key]
         content.categoryIdentifier = NotificationDelegate.weeklyCategory
         content.threadIdentifier = "weekly"
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "weekly-summary", content: content, trigger: nil))

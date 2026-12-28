@@ -556,13 +556,15 @@ struct AgentHook {
         if agent == .claude, isGrokSession(event, id: "session_id") { return }
         var name = eventName ?? event?["hook_event_name"] as? String
         // The grok CLI can run ~/.cursor hooks as well as its own; its own handles the session, if it's complete.
-        if agent == .cursor, isGrokSession(event, id: "conversation_id"),
+        let grokCLI = agent == .cursor && isGrokSession(event, id: "conversation_id")
+        if grokCLI,
            AgentHooks.isFullyInstalled(cliPath: URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path, agent: .grok) {
             print(name == "beforeSubmitPrompt" ? #"{"continue":true}"# : "{}")
             return
         }
         // Only the agent's user-submit event can persist prompt text. Grok Build's desktop app uses the .cursor hooks.
-        if let event, name == agent.events.first,
+        // With incomplete CLI hooks both files may run: one saves the prompt, and both share one lease.
+        if let event, name == agent.events.first, !(grokCLI && AgentHooks.handles("UserPromptSubmit", agent: .grok)),
            let text = event["prompt"] as? String {
             let folder = ((event["workspace_roots"] as? [Any])?.first as? String) ?? (event["cwd"] as? String)
             PromptLog.save(agent: agent == .cursor ? .grok : agent, text: text, project: folder.map { ($0 as NSString).lastPathComponent })
@@ -575,7 +577,7 @@ struct AgentHook {
         if agent == .cursor {
             // Cursor reads JSON from every hook: carry on, and let the prompt through.
             defer { print(name == "beforeSubmitPrompt" ? #"{"continue":true}"# : "{}") }
-            if let event, let name { cursor(event, name: name) }
+            if let event, let name { cursor(event, name: name, grokCLI: grokCLI) }
             return
         }
         // Codex requires JSON on stdout from Stop hooks; an empty object means "carry on".
@@ -620,7 +622,7 @@ struct AgentHook {
 
     /// Grok Build's desktop app and older CLI (formerly Cursor): records prompts and stops for usage
     /// tracking, and keeps the Mac awake per conversation.
-    private func cursor(_ event: [String: Any], name: String) {
+    private func cursor(_ event: [String: Any], name: String, grokCLI: Bool) {
         guard let conversation = event["conversation_id"] as? String else { return }
         let generation = event["generation_id"] as? String ?? ""
         let model = event["model"] as? String
@@ -633,7 +635,8 @@ struct AgentHook {
             UsageStore.recordCursor(event: "stop", conversation: conversation, generation: generation, model: model, status: event["status"] as? String, project: root)
         default: break
         }
-        guard let key = HookLeaseStore.key("cursor-\(conversation)") else { return }
+        let session = event["session_id"] as? String ?? conversation
+        guard let key = HookLeaseStore.key(grokCLI ? "grok-\(session)" : "cursor-\(conversation)") else { return }
         let store = HookLeaseStore(socketPath: socketPath)
         let folder = ((event["workspace_roots"] as? [Any])?.first as? String).map { ($0 as NSString).lastPathComponent } ?? ""
         let product = HookAgent.grok.displayName

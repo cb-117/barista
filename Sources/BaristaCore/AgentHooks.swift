@@ -187,6 +187,12 @@ public enum AgentHooks {
         return found
     }
 
+    /// Whether the agent's own file has a Barista hook for this event.
+    public static func handles(_ event: String, agent: HookAgent) -> Bool {
+        guard let root = try? read(agent.defaultSettingsURL), let hooks = root["hooks"] as? [String: Any] else { return false }
+        return !ourEntries(hooks, event: event).isEmpty
+    }
+
     /// True when every event Barista needs runs exactly this CLI, with tool events matching all tools.
     public static func isFullyInstalled(cliPath: String, agent: HookAgent = .claude, settings: URL? = nil) -> Bool {
         let url = settings ?? agent.defaultSettingsURL
