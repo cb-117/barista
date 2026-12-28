@@ -438,8 +438,15 @@ function dailyIndex() {
   return index?.today && Array.isArray(index.rows) && Array.isArray(index.runs) &&
     DATA.periods.some(p => p.id === "all") ? index : null;
 }
-function identity(p, i) {
-  if (concealed()) return {name:"Project "+(i+1), project:"p"+i, anonymous:true};
+// Anonymous names follow the project, not its rank, so a filter stays on the project you chose.
+const aliases = new Map();
+function alias(p) {
+  const key = p.project ?? "";
+  if (!aliases.has(key)) aliases.set(key,aliases.size+1);
+  return aliases.get(key);
+}
+function identity(p) {
+  if (concealed()) return {name:"Project "+alias(p), project:"p"+alias(p), anonymous:true};
   return {name:p.name, project:p.project, anonymous:!!p.anonymous};
 }
 function shiftDay(day, n) {
@@ -483,15 +490,27 @@ function countRow(b, row) {
   if (estimate == null) b.unpricedTokens+=tokens;
   else b.estimatedCost=(b.estimatedCost ?? 0)+estimate;
 }
-function summarize(b, model=false) {
-  const {sessions,runs,...values} = b;
-  let time=0, end=null;
-  // Match the host's fifteen-minute rule, joining overlapping projects once.
-  for (const [a,z] of runs.sort((l,r)=>l[0]-r[0])) {
-    if (end == null || a-end>900) end=a;
-    if (z>end) { time+=z-end; end=z; }
+// Active seconds per day. Matches the host's fifteen-minute rule, joining overlapping projects once.
+// Runs are split at midnight, so a short gap across it is shared between the two days.
+function timeline(runs) {
+  const days = new Map();
+  const add = (date,n) => { if (n>0) days.set(date,(days.get(date) || 0)+n); };
+  let end=null, last="";
+  for (const [a,z,date] of runs.sort((l,r)=>l[0]-r[0])) {
+    if (end != null && a>end && a-end<=900) {
+      const [y,m,d] = date.split("-").map(Number);
+      const split = date===last ? end : Math.min(a,Math.max(end,new Date(y,m-1,d).getTime()/1000));
+      add(last,split-end);
+      add(date,a-split);
+    }
+    if (end == null || a>end) { end=a; last=date; }
+    if (z>end) { add(date,z-end); end=z; last=date; }
   }
-  return {...values,sessions:sessions.size, activeSeconds:model || workspace.model ? null : time};
+  return days;
+}
+function summarize(b, time) {
+  const {sessions,runs,...values} = b;
+  return {...values,sessions:sessions.size, activeSeconds:workspace.model ? null : time ?? null};
 }
 function indexedPeriod([start,end], summaryOnly=false) {
   const index = dailyIndex();
@@ -500,13 +519,20 @@ function indexedPeriod([start,end], summaryOnly=false) {
   const projects = new Map(), days = new Map(), agents = new Map(), models = new Map();
   const identities = source.projects.map(identity);
   const selected = workspace.project ? identities.findIndex(p=>projectKey(p)===workspace.project) : null;
-  function groups([i,date,agent],model) {
-    if (!identities[i] || (selected!=null && selected!==i) || date<start || date>end ||
+  const inside = date => date>=start && date<=end;
+  // A run just outside the range can join one inside it.
+  const near = [start && shiftDay(start,-1),shiftDay(end,1)];
+  function groups([i,date,agent],model,run=false) {
+    if (!identities[i] || (selected!=null && selected!==i) || !(run ? date>=near[0] && date<=near[1] : inside(date)) ||
         (workspace.agent && workspace.agent!==agent) || (workspace.model && model!==workspace.model)) return [];
     if (summaryOnly) return [all];
     if (!projects.has(i)) projects.set(i, {total:accumulator(),agents:new Map(),models:new Map(),days:new Map()});
     const p = projects.get(i);
-    const result=[all,p.total,bucket(p.days,date),bucket(days,date),bucket(agents,agent),bucket(p.agents,agent)];
+    const result=[all,p.total,bucket(agents,agent),bucket(p.agents,agent)];
+    if (inside(date)) {
+      const dates=[bucket(p.days,date),bucket(days,date)];
+      if (!run) result.push(...dates);
+    }
     if (model) {
       const key=JSON.stringify([agent,model]);
       result.push(bucket(p.models,key),bucket(models,key));
@@ -519,24 +545,33 @@ function indexedPeriod([start,end], summaryOnly=false) {
     for (const b of groups(row,model)) countRow(b,row);
   }
   if (!workspace.model) for (const run of index.runs) {
-    const interval=[run[3],run[4]];
-    for (const b of groups(run,null)) b.runs.push(interval);
+    const interval=[run[3],run[4],run[1]];
+    for (const b of groups(run,null,true)) b.runs.push(interval);
   }
+  const active = b => {
+    let time=0;
+    for (const [date,seconds] of timeline(b.runs)) if (inside(date)) time+=seconds;
+    return time;
+  };
+  const used = p => p.sessions || p.activeSeconds || p.totalTokens;
   const label = start===end ? start : (start || "Start")+" to "+end;
-  const result={id:state.period,label,...summarize(all)};
+  const result={id:state.period,label,...summarize(all,active(all))};
   if (summaryOnly) return result;
-  const byAgent = map=>Array.from(map,([agent,b])=>({agent,name:agentName(agent),...summarize(b)}));
+  const byAgent = map=>Array.from(map,([agent,b])=>({agent,name:agentName(agent),...summarize(b,active(b))})).filter(a=>used(a) || a.requests || a.turns);
   const byModel = map=>Array.from(map,([key,b])=>{
     const [agent,model]=JSON.parse(key);
-    return {agent,model,...summarize(b,true)};
+    return {agent,model,...summarize(b)};
   }).sort((a,b)=>b.totalTokens-a.totalTokens || b.turns-a.turns);
-  const byDay = map=>Array.from(map,([date,b])=>({date,...summarize(b)})).sort((a,b)=>a.date.localeCompare(b.date));
+  const byDay = (map,whole)=>{
+    const times=timeline(whole.runs);
+    return Array.from(map,([date,b])=>({date,...summarize(b,times.get(date) || 0)})).sort((a,b)=>a.date.localeCompare(b.date));
+  };
   result.projects = Array.from(projects, ([i,p])=>({
-    ...identities[i], ...summarize(p.total), agents:byAgent(p.agents), models:byModel(p.models), days:byDay(p.days)
-  })).filter(p=>p.sessions || p.activeSeconds || p.totalTokens).sort((a,b)=>b.activeSeconds-a.activeSeconds || b.totalTokens-a.totalTokens);
+    ...identities[i], ...summarize(p.total,active(p.total)), agents:byAgent(p.agents), models:byModel(p.models), days:byDay(p.days,p.total)
+  })).filter(used).sort((a,b)=>b.activeSeconds-a.activeSeconds || b.totalTokens-a.totalTokens);
   result.agents=byAgent(agents);
   result.models=byModel(models);
-  result.days=byDay(days);
+  result.days=byDay(days,all);
   return result;
 }
 function desktopPeriod() {
@@ -770,6 +805,8 @@ function matchingPrompts() {
 function receivePrompts(message) {
   promptLog.loading = false;
   if (concealed()) { forgetPrompts(); return; }
+  // Read before saved prompts were cleared: read again.
+  if (message.revision < DATA.desktop?.prompts) { loadPrompts(); return; }
   promptLog.rows = Array.isArray(message.rows) ? message.rows.filter(p => typeof p?.text === "string") : [];
   promptLog.more = !!message.more;
   promptLog.failed = !!message.failed;
@@ -1205,7 +1242,7 @@ function renderDaily() {
   if (rest.length) series.push({ name: "Other", color: cssVar("--other"), projects: rest });
   for (const s of series) {
     s.daily = new Map();
-    for (const project of s.projects) for (const d of project.days) {
+    for (const project of s.projects) for (const d of new Map([...project.days].reverse().map(d => [d.date,d])).values()) {
       s.daily.set(d.date,(s.daily.get(d.date)||0)+metricValue(d));
     }
   }
@@ -1399,7 +1436,7 @@ function downloadCsv() {
 }
 function exportAs(format) {
   if (format === "csv") post({ cmd: "export", format, filename: csvName(), text: csvText() });
-  else post({ cmd: "export", format, period: state.period, selection: sharePeriod() });
+  else post({ cmd: "export", format, period: state.period, selection: sharePeriod(), private: concealed() });
 }
 
 function render() {
@@ -1445,7 +1482,9 @@ function receive(message) {
     const first = !DATA;
     const refocus = focusedControl();
     const oldPrivacy = !!(DATA?.privacy || DATA?.desktop?.privacy);
+    const cleared = !first && DATA.desktop?.prompts !== message.report.desktop?.prompts;
     DATA = message.report;
+    if (cleared) Object.assign(promptLog,{rows:null,loading:false});
     if (oldPrivacy !== !!(DATA.privacy || DATA.desktop?.privacy)) {
       workspace.project = ""; state.open.clear(); state.includeNames = false;
     }
@@ -1464,7 +1503,7 @@ function receive(message) {
     }
     const scroll = window.scrollY;
     // A privacy change must redraw everything, including open filters.
-    refreshing = oldPrivacy === !!(DATA.privacy || DATA.desktop?.privacy);
+    refreshing = oldPrivacy === !!(DATA.privacy || DATA.desktop?.privacy) && !(cleared && workspace.screen === "prompts");
     try { render(); } finally { refreshing = false; }
     refocus?.();
     window.scrollTo(0, scroll);

@@ -165,7 +165,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// One browser session at a time. A new launch invalidates earlier links. The
 /// worker has a weak reference so closing Barista never waits for a browser.
-pub fn open(app: &crate::Shared, period: Period) -> bool {
+pub fn open(app: &crate::Shared, period: Period, private: bool) -> bool {
     let Ok(listener) = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)) else {
         return false;
     };
@@ -243,7 +243,10 @@ pub fn open(app: &crate::Shared, period: Period) -> bool {
                         crate::refresh_usage(&app, Duration::from_secs(60));
                         let report = {
                             let state = crate::lock(&app);
-                            state.usage.as_ref().map(|usage| crate::desktop::browser_report(&state, usage))
+                            state
+                                .usage
+                                .as_ref()
+                                .map(|usage| crate::desktop::browser_report(&state, usage, private))
                         };
                         if let Some(report) = report {
                             let body = serde_json::json!({"type":"data","report":report,"period":period.id()}).to_string();
@@ -257,7 +260,7 @@ pub fn open(app: &crate::Shared, period: Period) -> bool {
                     }
                     Some(Route::Prompts) => {
                         let Some(app) = weak.upgrade() else { break };
-                        let body = crate::desktop::prompts_message(&app).to_string();
+                        let body = crate::desktop::prompts_message(&app, private).to_string();
                         let _ = send(&mut client, "200 OK", "application/json", &nonce, &body);
                     }
                     None => {

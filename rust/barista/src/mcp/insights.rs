@@ -14,10 +14,10 @@ impl Client {
             _ => {}
         }
         if self.snapshot.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 60) {
-            self.snapshot = Some((
-                Instant::now(),
-                usage::report(&[Period::Today, Period::Week, Period::Month, Period::All]),
-            ));
+            let logs = usage::collect();
+            let mut report = usage::build(&logs, &[Period::Today, Period::Week, Period::Month, Period::All]);
+            report["activeDays"] = json!(usage::active_days(&usage::desktop_index(&logs, &report, true)));
+            self.snapshot = Some((Instant::now(), report));
         }
         let report = &self.snapshot.as_ref().unwrap().1;
         let period = |key: &str| rows(&report["periods"]).iter().find(|p| p["id"] == key).unwrap();
@@ -98,10 +98,11 @@ impl Client {
         })).collect::<Vec<_>>()}),
             "days" | "anomalies" => {
                 let mut days: BTreeMap<&str, (u64, u64, f64)> = BTreeMap::new();
+                let active = &report["activeDays"];
                 for project in rows(&period("all")["projects"]) {
                     for day in rows(&project["days"]) {
                         let entry = days.entry(day["date"].as_str().unwrap_or_default()).or_default();
-                        entry.0 += day["activeSeconds"].as_u64().unwrap_or_default();
+                        entry.0 = active[day["date"].as_str().unwrap_or_default()].as_u64().unwrap_or_default();
                         entry.1 += day["totalTokens"].as_u64().unwrap_or_default();
                         entry.2 += day["estimatedCost"].as_f64().unwrap_or_default();
                     }

@@ -123,34 +123,58 @@ pub fn notify(title: &str, body: &str) {
     show_notification(title, body, None);
 }
 
-/// A notification with one button that runs `command` (a menu command id) when clicked.
+/// A notification's button, and whether clicking the notification itself does the same.
+struct Action {
+    label: String,
+    command: String,
+    anywhere: bool,
+}
+
+/// A notification with one button that runs `command` (a menu command id). Clicking the notification
+/// itself does the same, so use it for opening something.
 pub fn notify_with_action(title: &str, body: &str, button: &str, command: &str) {
-    show_notification(title, body, Some((button.to_string(), command.to_string())));
+    let action = Action {
+        label: button.into(),
+        command: command.into(),
+        anywhere: true,
+    };
+    show_notification(title, body, Some(action));
+}
+
+/// The same, but only the button runs `command`: for commands that change something.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn notify_with_button(title: &str, body: &str, button: &str, command: &str) {
+    let action = Action {
+        label: button.into(),
+        command: command.into(),
+        anywhere: false,
+    };
+    show_notification(title, body, Some(action));
 }
 
 #[cfg(not(windows))]
-fn show_notification(title: &str, body: &str, action: Option<(String, String)>) {
+fn show_notification(title: &str, body: &str, action: Option<Action>) {
     let (title, body) = (title.to_string(), body.to_string());
     std::thread::spawn(move || {
         let mut notification = notify_rust::Notification::new();
         notification.appname("Barista").icon("barista").summary(&title).body(&body);
-        if let Some((label, command)) = &action {
-            notification.action(command, label);
+        if let Some(action) = &action {
+            notification.action(&action.command, &action.label);
         }
         let Ok(handle) = notification.show() else { return };
         #[cfg(all(unix, not(target_os = "macos")))]
         if action.is_some() {
             // Waits on this thread for a click (or for the notification to close).
             handle.wait_for_action(|chosen| {
-                if let Some((_, command)) = &action {
-                    if chosen == command || chosen == "default" {
-                        run_action(command);
+                if let Some(action) = &action {
+                    if chosen == action.command || (chosen == "default" && action.anywhere) {
+                        run_action(&action.command);
                     }
                 }
             });
         }
         #[cfg(not(all(unix, not(target_os = "macos"))))]
-        let _ = (handle, &action, run_action as fn(&str));
+        let _ = (handle, action.map(|a| a.anywhere), run_action as fn(&str));
     });
 }
 
@@ -158,7 +182,7 @@ fn show_notification(title: &str, body: &str, action: Option<(String, String)>) 
 /// optional button. Windows delivers a click only while the toast object is alive, so this thread
 /// holds it for the time the banner shows.
 #[cfg(windows)]
-fn show_notification(title: &str, body: &str, action: Option<(String, String)>) {
+fn show_notification(title: &str, body: &str, action: Option<Action>) {
     use tauri_winrt_notification::{IconCrop, Toast};
     let (title, body) = (title.to_string(), body.to_string());
     std::thread::spawn(move || {
@@ -166,11 +190,11 @@ fn show_notification(title: &str, body: &str, action: Option<(String, String)>) 
         if let Some(icon) = identity::icon_file() {
             toast = toast.icon(&icon, IconCrop::Square, "Barista");
         }
-        if let Some((label, command)) = &action {
-            let target = command.clone();
-            toast = toast.add_button(label, command).on_activated(move |chosen| {
+        if let Some(action) = &action {
+            let (target, anywhere) = (action.command.clone(), action.anywhere);
+            toast = toast.add_button(&action.label, &action.command).on_activated(move |chosen| {
                 // The button sends its command; clicking the toast itself sends none.
-                if chosen.is_none() || chosen.as_deref() == Some(target.as_str()) {
+                if (chosen.is_none() && anywhere) || chosen.as_deref() == Some(target.as_str()) {
                     run_action(&target);
                 }
                 Ok(())

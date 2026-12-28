@@ -4,7 +4,7 @@ mod desktop;
 use crate::hooks::write_atomically;
 use crate::models::{format_date, now, parse_date, to_json, VERSION};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
-pub use desktop::desktop_index;
+pub use desktop::{active_days, desktop_index};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

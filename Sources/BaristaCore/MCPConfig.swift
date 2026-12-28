@@ -36,11 +36,8 @@ public enum MCPConfig {
         try editJSON(url) { root in
             var root = root
             var servers = root["mcpServers"] as? [String: Any] ?? [:]
-            try requireManaged(servers[name])
-            var entry: [String: Any] = ["command": cliPath, "args": ["mcp"]]
-            if agent == .claude { entry["type"] = "stdio" }
-            if agent == .copilot { entry["type"] = "local"; entry["tools"] = ["*"] }
-            servers[name] = entry
+            try requireManaged(servers[name], agent: agent)
+            servers[name] = entry(for: agent, cliPath: cliPath)
             root["mcpServers"] = servers
             return root
         }
@@ -52,7 +49,7 @@ public enum MCPConfig {
         try editJSON(url) { root in
             var root = root
             var servers = root["mcpServers"] as? [String: Any] ?? [:]
-            try requireManaged(servers[name])
+            try requireManaged(servers[name], agent: agent)
             servers.removeValue(forKey: name)
             root["mcpServers"] = servers
             return root
@@ -111,11 +108,17 @@ public enum MCPConfig {
     }
 
     /// Passes when there is no entry, or when it is exactly what Barista writes.
-    private static func requireManaged(_ entry: Any?) throws {
-        guard let entry else { return }
-        guard let entry = entry as? [String: Any], let command = entry["command"] as? String, isManaged(command),
-              entry["args"] as? [String] == ["mcp"],
-              Set(entry.keys).isSubset(of: ["command", "args", "type", "tools"]) else { throw conflict }
+    private static func requireManaged(_ existing: Any?, agent: HookAgent) throws {
+        guard let existing else { return }
+        guard let existing = existing as? [String: Any], let command = existing["command"] as? String, isManaged(command),
+              NSDictionary(dictionary: existing).isEqual(to: entry(for: agent, cliPath: command)) else { throw conflict }
+    }
+
+    private static func entry(for agent: HookAgent, cliPath: String) -> [String: Any] {
+        var entry: [String: Any] = ["command": cliPath, "args": ["mcp"]]
+        if agent == .claude { entry["type"] = "stdio" }
+        if agent == .copilot { entry["type"] = "local"; entry["tools"] = ["*"] }
+        return entry
     }
 
     private static func editTOML(_ url: URL, cliPath: String?) throws {

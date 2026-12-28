@@ -371,7 +371,7 @@ impl ReportWindow {
                 // Reading logs can take a while: do it on its own thread, then answer from here.
                 let (app, sender) = (app.clone(), self.sender.clone());
                 std::thread::spawn(move || {
-                    let message = crate::desktop::prompts_message(&app);
+                    let message = crate::desktop::prompts_message(&app, false);
                     let _ = sender.send(UserEvent::Report(serde_json::json!({"cmd": "prompts-read", "message": message})));
                 });
             }
@@ -443,7 +443,7 @@ impl ReportWindow {
             }
             "pdf" => (Pending::Pdf, format!("{stem}.pdf"), "PDF", "*.pdf", "pdf"),
             "browser" => {
-                crate::open_usage_report(app, period);
+                crate::open_dashboard(app, period, message["private"] == true);
                 return;
             }
             _ => return,

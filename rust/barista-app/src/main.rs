@@ -467,7 +467,7 @@ pub fn send_reminders(app: &Shared) {
     if prefs.timer_warnings {
         if let Some(timer) = state.session.manual_session() {
             if state.reminders.timer_due(timer.started_at, timer.expires_at, now) {
-                platform::notify_with_action(
+                platform::notify_with_button(
                     "Your timer ends soon",
                     "Fewer than five minutes remain. Other tasks keep their own awake sessions.",
                     "Add 15 minutes",
@@ -538,7 +538,11 @@ fn send_limit_alerts_if_due(state: &mut App, report: &serde_json::Value, now: f6
 /// Open the local browser dashboard without persisting a report.
 /// Only a failure shows up, as a notice.
 pub fn open_usage_report(app: &Shared, period: barista_core::usage::Period) {
-    if browser::open(app, period) {
+    open_dashboard(app, period, false);
+}
+
+pub fn open_dashboard(app: &Shared, period: barista_core::usage::Period, private: bool) {
+    if browser::open(app, period, private) {
         return;
     }
     lock(app).notice = Some("Could not open the local dashboard.".into());

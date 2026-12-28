@@ -69,6 +69,12 @@ func mcpConfigChecks() throws {
     try MCPConfig.install(.cursor, cliPath: cli, home: home)
     try MCPConfig.install(.copilot, cliPath: cli, home: home)
     precondition(MCPConfig.status(.cursor, cliPath: cli, home: home) == .connected && MCPConfig.status(.copilot, cliPath: cli, home: home) == .connected, "Cursor and Copilot")
+    // A registration someone narrowed is theirs: neither repaired nor removed.
+    let copilot = home.appendingPathComponent(".copilot/mcp-config.json")
+    let narrowed = Data(#"{"mcpServers":{"barista":{"args":["mcp"],"command":"/Old/barista","tools":["barista_status"],"type":"local"}}}"#.utf8)
+    try narrowed.write(to: copilot)
+    precondition((try? MCPConfig.install(.copilot, cliPath: cli, home: home)) == nil && (try? MCPConfig.uninstall(.copilot, home: home)) == nil, "Customized Copilot tools are kept")
+    precondition((try? Data(contentsOf: copilot)) == narrowed, "The file is unchanged")
     precondition(MCPConfig.status(.grok, cliPath: cli, home: home) == .unsupported, "Grok not managed")
     print("Passed the MCP registration check: Claude Code, Codex, Cursor, and Copilot.")
 }

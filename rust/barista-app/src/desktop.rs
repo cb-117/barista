@@ -5,6 +5,10 @@ use barista_core::{
     mcp::{self, insights, insights::prompts},
 };
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Goes up when saved prompts are cleared, so an open dashboard drops what it already loaded.
+static PROMPTS: AtomicU64 = AtomicU64::new(0);
 
 const POLICIES: [(&str, &str); 4] = [
     ("system", "Read system health"),
@@ -62,13 +66,13 @@ fn filtered(mut data: Value, privacy: bool, paths: bool) -> Value {
 
 #[cfg(windows)]
 pub fn report(state: &App, usage: &Value) -> Value {
-    dashboard(state, usage, true)
+    dashboard(state, usage, true, state.prefs.privacy_mode)
 }
-pub fn browser_report(state: &App, usage: &Value) -> Value {
-    dashboard(state, usage, false)
+/// `private` keeps a dashboard opened from a window in its own privacy view hidden too.
+pub fn browser_report(state: &App, usage: &Value, private: bool) -> Value {
+    dashboard(state, usage, false, private || state.prefs.privacy_mode)
 }
-fn dashboard(state: &App, usage: &Value, paths: bool) -> Value {
-    let privacy = state.prefs.privacy_mode;
+fn dashboard(state: &App, usage: &Value, paths: bool, privacy: bool) -> Value {
     let mut data = filtered(usage.clone(), privacy, paths);
     let mut index = data["desktopIndex"].take();
     if privacy && index.is_object() {
@@ -90,19 +94,21 @@ fn dashboard(state: &App, usage: &Value, paths: bool) -> Value {
         "name":a.display_name(),"mcp":registration(*a),
         "hooks":match status { AgentStatus::Connected=>"connected",AgentStatus::Moved=>"stale",AgentStatus::NotFound=>"notFound",AgentStatus::Disconnected=>"missing"}
     })).collect();
-    data["desktop"] = json!({"index":index,"privacy":privacy,"awake":state.session.is_active(),"agents":agents,"sessions":sessions,"capacity":insights::capacity(&health),"health":health});
+    data["desktop"] = json!({"index":index,"privacy":privacy,"prompts":PROMPTS.load(Ordering::Relaxed),"awake":state.session.is_active(),"agents":agents,"sessions":sessions,"capacity":insights::capacity(&health),"health":health});
     data
 }
 
 /// What the dashboard's Prompts screen shows. Reads logs, so call it off the tray thread. Privacy
 /// mode is checked again afterwards, in case it was turned on meanwhile.
-pub fn prompts_message(app: &crate::Shared) -> Value {
-    let hidden = || crate::lock(app).prefs.privacy_mode;
+pub fn prompts_message(app: &crate::Shared, private: bool) -> Value {
+    let revision = PROMPTS.load(Ordering::Relaxed);
+    let hidden = || private || crate::lock(app).prefs.privacy_mode;
     let mut message = if hidden() { json!({}) } else { prompts::history() };
     if hidden() {
         message = json!({"rows":[]});
     }
     message["type"] = json!("prompts");
+    message["revision"] = json!(revision);
     message
 }
 
@@ -254,7 +260,9 @@ pub fn handle(state: &mut App, command: &str, arg: &str) -> bool {
             }
         }
         "clear-prompts" => {
-            state.notice = Some(match prompts::clear_saved() {
+            let cleared = prompts::clear_saved();
+            PROMPTS.fetch_add(1, Ordering::Relaxed);
+            state.notice = Some(match cleared {
                 Ok(()) => "Deleted the prompts Barista saved.".into(),
                 Err(_) => "Could not delete saved prompts. Check access to Barista’s data folder.".into(),
             });

@@ -160,6 +160,17 @@ public enum AgentHooks {
         }
     }
 
+    /// True when Barista's own hooks are complete and unchanged, but run a CLI that no longer exists: the app
+    /// was moved. Hooks someone edited (a removed event, a narrower matcher) are theirs to repair.
+    public static func onlyMoved(agent: HookAgent, settings: URL? = nil) -> Bool {
+        guard let command = installedCommands(agent: agent, settings: settings).first,
+              let end = command.range(of: " " + agent.hookArguments, options: .backwards) else { return false }
+        let word = command[..<end.lowerBound]
+        guard word.count > 2, word.hasPrefix("'"), word.hasSuffix("'") else { return false }
+        let path = word.dropFirst().dropLast().replacingOccurrences(of: "'\\''", with: "'")
+        return !FileManager.default.fileExists(atPath: path) && isFullyInstalled(cliPath: path, agent: agent, settings: settings)
+    }
+
     private static func ourHooks(in group: [String: Any]) -> [[String: Any]] {
         (group["hooks"] as? [[String: Any]] ?? [group]).filter { isOurs(($0["command"] ?? $0["bash"]) as? String ?? "") }
     }

@@ -20,8 +20,10 @@ function prepare(source) {
   // Run the real chart preparation up to the axis calculation, with DOM and CSS stubs.
   return new Function("periodData", `
     "use strict";
-    const state = {}, card = {}, hint = {};
+    const state = { metric: "time" }, card = {}, hint = { replaceChildren() {} };
     const document = { getElementById: id => id === "daily-card" ? card : hint };
+    const METRICS = [["time", "Time"]], metricValue = d => d.activeSeconds || 0;
+    const dailyIndex = () => null, desktopEnabled = () => false;
     const basePeriod = () => periodData, cssVar = name => name;
     ${colors}
     ${script.slice(start, end)}

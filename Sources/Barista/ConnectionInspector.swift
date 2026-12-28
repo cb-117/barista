@@ -11,6 +11,7 @@ struct ConnectionInspector: View {
     @State private var checked: Date?
     @State private var expanded = false
     @State private var savePrompts = false
+    @State private var confirmClear = false
 
     private var executable: URL? {
         ProviderSession.executable(agent.rawValue)
@@ -31,6 +32,15 @@ struct ConnectionInspector: View {
                 }))
                 .onAppear { savePrompts = PromptLog.enabled(agent) }
                 .help("Off by default. Applies to connected hooks. MCP access is controlled separately.")
+                // The Prompts page, with its own Clear button, needs macOS 14.
+                if #unavailable(macOS 14.0) {
+                    Button("Clear all saved prompts…", role: .destructive) { confirmClear = true }
+                        .confirmationDialog("Delete all prompts saved by Barista?", isPresented: $confirmClear, titleVisibility: .visible) {
+                            Button("Delete saved prompts", role: .destructive) {
+                                result = PromptLog.clearSaved() ? "Deleted the prompts Barista saved." : "Could not delete saved prompts."
+                            }
+                        } message: { Text("This cannot be undone. Claude Code and Codex logs will remain on disk.") }
+                }
                 if let executable {
                     if !runtime.privacyMode { Text(executable.path).textSelection(.enabled).lineLimit(2) }
                     if let version { Text(version) }

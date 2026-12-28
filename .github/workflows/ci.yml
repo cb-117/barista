@@ -19,7 +19,10 @@ jobs:
       - name: Usage tracking and hook setup
         run: python3 Tests/usage_check.py --bin-dir .build/debug
       - name: Website worker (active-user count)
-        run: node Tests/worker_check.mjs
+        run: |
+          node Tests/worker_check.mjs
+          node Tests/report_check.mjs
+          node Tests/report_daily_check.mjs
       - name: App bundle
         run: zsh scripts/build-app.sh --universal
       - name: Zip app

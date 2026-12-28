@@ -283,6 +283,13 @@ final class AppRuntime: ObservableObject {
         if let handoff = defaults.data(forKey: Self.handoffKey) {
             defaults.removeObject(forKey: Self.handoffKey)
             let count = session.restore(handoff)
+            // Watched apps carry on in the session they had, within the same 8 hours.
+            for app in WatchedApp.all {
+                guard let lease = session.sessions.first(where: { $0.source == .application && $0.title == app.title }),
+                      let deadline = lease.hardDeadline else { continue }
+                activityLeases[app.id] = lease.id
+                activityBurstStart[app.id] = deadline.addingTimeInterval(-ActivityPolicy.hardCap)
+            }
             confirm(count > 0
                 ? "Updated to Barista \(BaristaVersion.current). \(count == 1 ? "Your session is" : "All \(count) sessions are") still running."
                 : "Updated to Barista \(BaristaVersion.current).", seconds: 6)
@@ -872,16 +879,16 @@ final class AppRuntime: ObservableObject {
     /// Agents installed on this Mac but not yet connected, unless the user waved the suggestion off.
     /// Agents whose connection needs a repair: shown as a badge on Settings → Agents.
     var agentsNeedingAttention: Int { HookAgent.supported.filter { status(of: $0) == .moved }.count }
-    /// Hooks point at the CLI inside the app, so moving or updating Barista can leave them pointing at an
-    /// old path. You connected them, so repair them quietly instead of asking again.
+    /// Hooks point at the CLI inside the app, so moving Barista leaves them pointing at a path that's gone.
+    /// You connected them, so repair them quietly instead of asking again. Hooks you edited are left alone.
     /// Only for an installed copy: a build run from a source folder must never repoint your real hooks.
     func repairMovedAgents() {
         let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
         guard path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else { return refreshAgentStatus() }
         refreshAgentStatus()
-        for agent in HookAgent.supported where status(of: agent) == .moved {
+        for agent in HookAgent.supported where status(of: agent) == .moved && AgentHooks.onlyMoved(agent: agent) {
             try? AgentHooks.install(cliPath: cliPath, agent: agent)
-            if agent == .claude { try? ClaudeStatusLine.install(cliPath: cliPath) }
+            if agent == .claude, ClaudeStatusLine.status() != .notConnected { try? ClaudeStatusLine.install(cliPath: cliPath) }
         }
         refreshAgentStatus()
     }

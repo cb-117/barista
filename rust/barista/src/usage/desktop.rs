@@ -148,9 +148,35 @@ pub fn desktop_index(snapshot: &Snapshot, report: &Value, privacy: bool) -> Valu
         "models":daily.models,"rows":rows,"runs":runs})
 }
 
+/// Active seconds per local day across every project and agent, counting overlapping work once.
+pub fn active_days(index: &Value) -> BTreeMap<String, u64> {
+    let runs = index["runs"].as_array().into_iter().flatten();
+    let spans = runs.filter_map(|run| Some([run[3].as_i64()?, run[4].as_i64()?])).collect();
+    let mut days = BTreeMap::new();
+    for [mut from, to] in joined(spans) {
+        while from < to {
+            let date = local_date(from);
+            let stop = next_midnight(date).filter(|t| *t > from).unwrap_or(to).min(to);
+            *days.entry(date.to_string()).or_default() += (stop - from) as u64;
+            from = stop;
+        }
+    }
+    days
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_projects_count_once_and_short_gaps_split_at_midnight() {
+        let midnight = next_midnight(Local::now().date_naive() - Duration::days(3)).unwrap();
+        let index = json!({"runs":[[0,"","codex",midnight-7200,midnight-3600],[1,"","claude",midnight-7200,midnight-3600],
+            [0,"","codex",midnight-300,midnight-300],[1,"","claude",midnight+300,midnight+300]]});
+        let days = active_days(&index);
+        assert_eq!(days[&local_date(midnight - 1).to_string()], 3900);
+        assert_eq!(days[&local_date(midnight).to_string()], 300);
+    }
 
     #[test]
     fn desktop_rows_keep_only_local_references_and_split_runs_at_midnight() {

@@ -101,7 +101,21 @@ assert.equal(evaluate("workspace.model='small';workspace.start='2026-12-08';work
 assert.equal(evaluate("currentPeriod().activeSeconds"),null);
 assert.equal(evaluate("rowsForModels(currentPeriod())[0].estimatedCost"),0.2);
 assert.equal(evaluate("workspace.project=projectKey(currentPeriod().projects[0]);currentPeriod().projects[0].anonymous"),true);
-assert.equal(evaluate("workspace.private=true; workspace.model=''; currentPeriod().totalTokens"),10);
+assert.equal(evaluate("workspace.private=true; workspace.model=''; workspace.project=projectKey(identity(DATA.periods[1].projects[0])); currentPeriod().totalTokens"),10);
 assert.doesNotMatch(evaluate("JSON.stringify(sharePeriod())+csvText()"),/small|large|secret|12-01|12-09/);
 assert.equal(evaluate("workspace.agent='';workspace.project='';workspace.private=false;state.day='2026-12-08';currentPeriod().projects[0].anonymous"),true);
+evaluate("workspace.private=true;state.day=null;clearSelection();workspace.project=projectKey(identity(DATA.periods[1].projects[1]));");
+const chosen = evaluate("basePeriod().totalTokens");
+evaluate("DATA.periods[1].projects.reverse();DATA.desktop.index.rows.forEach(r=>r[0]=1-r[0]);DATA.desktop.index.runs.forEach(r=>r[0]=1-r[0])");
+assert.equal(evaluate("basePeriod().totalTokens"),chosen);
+evaluate(`clearSelection();workspace.private=false;state.period="all";{
+  const midnight=new Date(2026,11,9).getTime()/1000;
+  DATA.desktop.index.runs=[[0,"2026-12-08","codex",midnight-300,midnight-300],[1,"2026-12-09","claude",midnight+300,midnight+300]];
+}`);
+assert.equal(evaluate("basePeriod().activeSeconds"),600);
+assert.equal(evaluate("JSON.stringify(basePeriod().days.filter(d=>d.activeSeconds).map(d=>[d.date,d.activeSeconds]))"),'[["2026-12-08",300],["2026-12-09",300]]');
+assert.equal(evaluate("workspace.start=workspace.end='2026-12-08';basePeriod().activeSeconds"),300);
+evaluate("clearSelection();DATA.desktop.prompts=2;promptLog.rows=null;receivePrompts({revision:1,rows:[{agent:'grok',text:'Cleared'}]})");
+assert.equal(evaluate("promptLog.rows"),null);
+console.log("PASS stable anonymous filters, activity across midnight and cleared prompts");
 console.log("PASS portable ranges, comparison, overlap, session counting, redacted filters and day detail");

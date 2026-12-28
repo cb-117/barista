@@ -26,6 +26,25 @@ func newAgentHookChecks() throws {
     try AgentHooks.uninstall(agent: .copilot, settings: copilot)
     precondition(!FileManager.default.fileExists(atPath: copilot.path), "Removes a file that only held Barista's hooks")
 
+    // After the app moves, only untouched hooks are repaired without asking.
+    let claude = folder.appendingPathComponent("settings.json")
+    let here = folder.appendingPathComponent("It's here/barista").path, gone = folder.appendingPathComponent("It's gone/barista").path
+    try FileManager.default.createDirectory(atPath: (here as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    try Data().write(to: URL(fileURLWithPath: here))
+    try AgentHooks.install(cliPath: here, agent: .claude, settings: claude)
+    precondition(!AgentHooks.onlyMoved(agent: .claude, settings: claude), "Another copy still exists")
+    try AgentHooks.install(cliPath: gone, agent: .claude, settings: claude)
+    precondition(AgentHooks.onlyMoved(agent: .claude, settings: claude), "A moved app is repaired")
+    var edited = try JSONSerialization.jsonObject(with: Data(contentsOf: claude)) as! [String: Any]
+    var kept = edited["hooks"] as! [String: Any]
+    kept["PreToolUse"] = nil
+    edited["hooks"] = kept
+    try JSONSerialization.data(withJSONObject: edited).write(to: claude)
+    precondition(!AgentHooks.onlyMoved(agent: .claude, settings: claude), "Hooks someone edited are left alone")
+    try AgentHooks.install(cliPath: gone, agent: .copilot, settings: copilot)
+    precondition(AgentHooks.onlyMoved(agent: .copilot, settings: copilot), "Copilot's per-event commands count too")
+    try AgentHooks.uninstall(agent: .copilot, settings: copilot)
+
     // Grok: Claude's shape, with its three ways a turn ends, and someone else's hook left alone.
     let grok = folder.appendingPathComponent("barista.json")
     let other = #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#
