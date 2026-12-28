@@ -12,6 +12,7 @@ if NSRunningApplication.runningApplications(withBundleIdentifier: mainBundleID).
     configuration.addsToRecentItems = false
     configuration.arguments = ["--background"]
     let done = DispatchSemaphore(value: 0)
-    NSWorkspace.shared.openApplication(at: app, configuration: configuration) { _, _ in done.signal() }
+    // AppKit calls back off the main thread. Without @Sendable, Swift 6 traps here after opening the app.
+    NSWorkspace.shared.openApplication(at: app, configuration: configuration) { @Sendable _, _ in done.signal() }
     _ = done.wait(timeout: .now() + 30)
 }

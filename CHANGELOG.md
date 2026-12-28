@@ -32,6 +32,9 @@ new version and date, and start a fresh **Unreleased** section above it.
 - **Clearer right-click menu** with sections, symbols and plain names.
 - **New icon** on Mac, Windows and Linux.
 
+### Fixed
+- The Mac login helper no longer logs a crash after it opens Barista.
+
 ## [0.1.6] - 2026-12-27
 
 - **Prices for the newest models.** Built-in prices now cover Claude Opus 5.6, Sonnet 5.6 and Mythos 5.2, plus GPT-6.3 Astra, and correct Sonnet 5.5's cache reads and GPT-5.6 Sol. Previously, only the daily price download had them.
