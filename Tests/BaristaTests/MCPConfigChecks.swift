@@ -69,6 +69,8 @@ func mcpConfigChecks() throws {
     try MCPConfig.install(.cursor, cliPath: cli, home: home)
     try MCPConfig.install(.copilot, cliPath: cli, home: home)
     precondition(MCPConfig.status(.cursor, cliPath: cli, home: home) == .connected && MCPConfig.status(.copilot, cliPath: cli, home: home) == .connected, "Cursor and Copilot")
+    try Data("[mcp_servers.barista]\n  command = \"/Old/barista\"\n  args = [\"mcp\"]\n".utf8).write(to: toml)
+    precondition(MCPConfig.status(.codex, cliPath: "/Old/barista", home: home) == .connected, "Indentation doesn't matter")
     // A registration someone narrowed is theirs: neither repaired nor removed.
     let copilot = home.appendingPathComponent(".copilot/mcp-config.json")
     let narrowed = Data(#"{"mcpServers":{"barista":{"args":["mcp"],"command":"/Old/barista","tools":["barista_status"],"type":"local"}}}"#.utf8)

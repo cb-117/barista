@@ -807,11 +807,12 @@ function receivePrompts(message) {
   if (concealed()) { forgetPrompts(); return; }
   // Read before saved prompts were cleared: read again.
   const revision = message.revision || 0;
-  if (revision < Math.max(promptLog.revision, DATA.desktop?.prompts || 0)) {
+  // A failed read has no revision and nothing to show: wait for Refresh instead of asking again.
+  if (!message.failed && revision < Math.max(promptLog.revision, DATA.desktop?.prompts || 0)) {
     if (!promptLog.rows) loadPrompts();
     return;
   }
-  promptLog.revision = revision;
+  promptLog.revision = Math.max(promptLog.revision, revision);
   promptLog.rows = Array.isArray(message.rows) ? message.rows.filter(p => typeof p?.text === "string") : [];
   promptLog.more = !!message.more;
   promptLog.failed = !!message.failed;

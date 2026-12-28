@@ -94,22 +94,34 @@ fn dashboard(state: &App, usage: &Value, paths: bool, privacy: bool) -> Value {
         "name":a.display_name(),"mcp":registration(*a),
         "hooks":match status { AgentStatus::Connected=>"connected",AgentStatus::Moved=>"stale",AgentStatus::NotFound=>"notFound",AgentStatus::Disconnected=>"missing"}
     })).collect();
-    data["desktop"] = json!({"index":index,"privacy":privacy,"prompts":PROMPTS.load(Ordering::Relaxed),"awake":state.session.is_active(),"agents":agents,"sessions":sessions,"capacity":insights::capacity(&health),"health":health});
+    data["desktop"] = json!({"index":index,"privacy":privacy,"prompts":prompts_revision(),"awake":state.session.is_active(),"agents":agents,"sessions":sessions,"capacity":insights::capacity(&health),"health":health});
     data
 }
 
+/// Changes each time saved prompts are cleared, always with the app locked.
+pub fn prompts_revision() -> u64 {
+    PROMPTS.load(Ordering::Relaxed)
+}
+
 /// What the dashboard's Prompts screen shows. Reads logs, so call it off the tray thread. Privacy
-/// mode is checked again afterwards, in case it was turned on meanwhile.
+/// mode and clearing are checked again afterwards, in case either happened meanwhile.
 pub fn prompts_message(app: &crate::Shared, private: bool) -> Value {
-    let revision = PROMPTS.load(Ordering::Relaxed);
-    let hidden = || private || crate::lock(app).prefs.privacy_mode;
-    let mut message = if hidden() { json!({}) } else { prompts::history() };
-    if hidden() {
-        message = json!({"rows":[]});
+    loop {
+        let revision = prompts_revision();
+        let hidden = private || crate::lock(app).prefs.privacy_mode;
+        let mut message = if hidden { json!({"rows":[]}) } else { prompts::history() };
+        // Clearing holds this lock, so what was read is current if the revision still matches.
+        let state = crate::lock(app);
+        if revision != prompts_revision() {
+            continue;
+        }
+        if state.prefs.privacy_mode {
+            message = json!({"rows":[]});
+        }
+        message["type"] = json!("prompts");
+        message["revision"] = json!(revision);
+        return message;
     }
-    message["type"] = json!("prompts");
-    message["revision"] = json!(revision);
-    message
 }
 
 fn action(id: &str, text: &str) -> Entry {

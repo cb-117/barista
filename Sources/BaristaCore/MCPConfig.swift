@@ -156,8 +156,8 @@ public enum MCPConfig {
             if line.isEmpty || line.hasPrefix("#") { continue }
             if line.contains("\"\"\"") || line.contains("\u{27}\u{27}\u{27}") { throw conflict }
             if line == "[mcp_servers.\(name)]" {
-                guard found == nil, i + 2 < lines.count, lines[i + 1].hasPrefix("command = "),
-                      let command = try? JSONSerialization.jsonObject(with: Data(lines[i + 1].dropFirst(10).utf8), options: .fragmentsAllowed) as? String,
+                guard found == nil, i + 2 < lines.count, case let value = lines[i + 1].trimmingCharacters(in: .whitespaces), value.hasPrefix("command = "),
+                      let command = try? JSONSerialization.jsonObject(with: Data(value.dropFirst(10).utf8), options: .fragmentsAllowed) as? String,
                       isManaged(command), lines[i + 2].trimmingCharacters(in: .whitespaces) == "args = [\"mcp\"]" else { throw conflict }
                 found = (command, i..<(i + 3))
                 inside = true

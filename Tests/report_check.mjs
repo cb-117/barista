@@ -120,5 +120,8 @@ assert.equal(evaluate("promptLog.rows"),null);
 // A reply from before the clear can arrive after the newer one, and before the dashboard refreshes.
 evaluate("DATA.desktop.prompts=2;receivePrompts({revision:3,rows:[]});receivePrompts({revision:2,rows:[{agent:'grok',text:'Cleared'}]})");
 assert.equal(evaluate("promptLog.rows.length"),0);
+evaluate("globalThis.asked=0;loadPrompts=()=>{asked++;promptLog.loading=true};promptLog.rows=null;receivePrompts({type:'prompts',failed:true})");
+assert.equal(evaluate("asked"),0);
+assert.equal(evaluate("promptLog.failed&&!promptLog.loading"),true);
 console.log("PASS stable anonymous filters, activity across midnight and cleared prompts");
 console.log("PASS portable ranges, comparison, overlap, session counting, redacted filters and day detail");

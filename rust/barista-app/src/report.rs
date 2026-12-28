@@ -60,6 +60,8 @@ pub struct ReportWindow {
     period: Cell<Period>,
     /// When the data last sent was computed, so unchanged data isn't serialized again.
     sent: Cell<Option<std::time::Instant>>,
+    /// The saved-prompt revision last sent.
+    prompts: Cell<u64>,
     /// An export waiting for its Save dialog (which runs on its own thread, so the tray keeps going).
     pending: RefCell<Option<Pending>>,
     /// A PDF waiting for the page to draw the export layout ("exporting-ready").
@@ -228,6 +230,7 @@ impl ReportWindow {
                 view: RefCell::new("dashboard".into()),
                 period: Cell::new(Period::Week),
                 sent: Cell::new(None),
+                prompts: Cell::new(0),
                 pending: RefCell::new(None),
                 pdf_path: RefCell::new(None),
             })
@@ -333,7 +336,11 @@ impl ReportWindow {
             let (Some(usage), Some(updated)) = (state.usage.as_ref(), state.usage_updated) else {
                 return;
             };
-            if self.sent.get().is_some_and(|sent| sent >= updated && sent.elapsed().as_secs() < 3) {
+            // Cleared prompts leave the page right away.
+            let prompts = crate::desktop::prompts_revision();
+            if self.prompts.replace(prompts) == prompts
+                && self.sent.get().is_some_and(|sent| sent >= updated && sent.elapsed().as_secs() < 3)
+            {
                 return;
             }
             self.sent.set(Some(std::time::Instant::now()));
@@ -377,9 +384,14 @@ impl ReportWindow {
             }
             // From that thread (the page can't send this: see `configure`).
             "prompts-read" => {
-                if !lock(app).prefs.privacy_mode {
-                    self.post(&message["message"]);
+                if lock(app).prefs.privacy_mode {
+                    return;
                 }
+                // Cleared while the answer was on its way here: read again.
+                if message["message"]["revision"] != crate::desktop::prompts_revision() {
+                    return self.handle(app, serde_json::json!({"cmd": "prompts"}));
+                }
+                self.post(&message["message"]);
             }
             "open-folder" => {
                 // Only a folder the report itself lists, and only if it's still there.
