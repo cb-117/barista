@@ -33,8 +33,8 @@ new version and date, and start a fresh **Unreleased** section above it.
 - **New icon** on Mac, Windows and Linux.
 
 ### Fixed
-- Hooks you’ve edited stay as you left them. Barista only repairs its hooks on its own when the app has moved.
-- After a Mac update, a busy Claude or ChatGPT desktop app keeps the session it had.
+- Hooks you’ve edited stay as you left them. When the app has moved, Barista updates only its location in them.
+- After a Mac update, a busy Claude or ChatGPT desktop app keeps the session it had, within the same 8 hours.
 - The Mac login helper no longer logs a crash after it opens Barista.
 
 ## [0.1.6] - 2026-12-27

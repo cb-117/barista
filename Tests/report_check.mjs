@@ -117,5 +117,8 @@ assert.equal(evaluate("JSON.stringify(basePeriod().days.filter(d=>d.activeSecond
 assert.equal(evaluate("workspace.start=workspace.end='2026-12-08';basePeriod().activeSeconds"),300);
 evaluate("clearSelection();DATA.desktop.prompts=2;promptLog.rows=null;receivePrompts({revision:1,rows:[{agent:'grok',text:'Cleared'}]})");
 assert.equal(evaluate("promptLog.rows"),null);
+// A reply from before the clear can arrive after the newer one, and before the dashboard refreshes.
+evaluate("DATA.desktop.prompts=2;receivePrompts({revision:3,rows:[]});receivePrompts({revision:2,rows:[{agent:'grok',text:'Cleared'}]})");
+assert.equal(evaluate("promptLog.rows.length"),0);
 console.log("PASS stable anonymous filters, activity across midnight and cleared prompts");
 console.log("PASS portable ranges, comparison, overlap, session counting, redacted filters and day detail");

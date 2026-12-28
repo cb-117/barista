@@ -75,6 +75,7 @@ func mcpConfigChecks() throws {
     try narrowed.write(to: copilot)
     precondition((try? MCPConfig.install(.copilot, cliPath: cli, home: home)) == nil && (try? MCPConfig.uninstall(.copilot, home: home)) == nil, "Customized Copilot tools are kept")
     precondition((try? Data(contentsOf: copilot)) == narrowed, "The file is unchanged")
+    precondition(MCPConfig.status(.copilot, cliPath: "/Old/barista", home: home) == .stale, "Customized tools need a look, as on Windows and Linux")
     precondition(MCPConfig.status(.grok, cliPath: cli, home: home) == .unsupported, "Grok not managed")
     print("Passed the MCP registration check: Claude Code, Codex, Cursor, and Copilot.")
 }

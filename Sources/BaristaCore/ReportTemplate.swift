@@ -790,7 +790,7 @@ function limitsPanel(summary) {
   return panel("Plan limits", rows.length ? rows : [hint("No current plan windows.")],summary ? "limits" : null);
 }
 // Prompt text is read only when this screen opens. It never joins DATA, so no export can include it.
-const promptLog = { rows:null, more:false, loading:false, failed:false, search:"", agent:"" };
+const promptLog = { revision:0, rows:null, more:false, loading:false, failed:false, search:"", agent:"" };
 function forgetPrompts() { Object.assign(promptLog,{rows:null,more:false,loading:false,failed:false,search:"",agent:""}); }
 function loadPrompts() {
   if (concealed()) return;
@@ -806,7 +806,12 @@ function receivePrompts(message) {
   promptLog.loading = false;
   if (concealed()) { forgetPrompts(); return; }
   // Read before saved prompts were cleared: read again.
-  if (message.revision < DATA.desktop?.prompts) { loadPrompts(); return; }
+  const revision = message.revision || 0;
+  if (revision < Math.max(promptLog.revision, DATA.desktop?.prompts || 0)) {
+    if (!promptLog.rows) loadPrompts();
+    return;
+  }
+  promptLog.revision = revision;
   promptLog.rows = Array.isArray(message.rows) ? message.rows.filter(p => typeof p?.text === "string") : [];
   promptLog.more = !!message.more;
   promptLog.failed = !!message.failed;
@@ -1484,7 +1489,7 @@ function receive(message) {
     const oldPrivacy = !!(DATA?.privacy || DATA?.desktop?.privacy);
     const cleared = !first && DATA.desktop?.prompts !== message.report.desktop?.prompts;
     DATA = message.report;
-    if (cleared) Object.assign(promptLog,{rows:null,loading:false});
+    if (cleared && !(promptLog.rows && promptLog.revision === message.report.desktop?.prompts)) Object.assign(promptLog,{rows:null,loading:false});
     if (oldPrivacy !== !!(DATA.privacy || DATA.desktop?.privacy)) {
       workspace.project = ""; state.open.clear(); state.includeNames = false;
     }

@@ -97,16 +97,7 @@ impl Client {
             "agents":rows(&r["agents"]).iter().map(|a|&a["agent"]).collect::<Vec<_>>()
         })).collect::<Vec<_>>()}),
             "days" | "anomalies" => {
-                let mut days: BTreeMap<&str, (u64, u64, f64)> = BTreeMap::new();
-                let active = &report["activeDays"];
-                for project in rows(&period("all")["projects"]) {
-                    for day in rows(&project["days"]) {
-                        let entry = days.entry(day["date"].as_str().unwrap_or_default()).or_default();
-                        entry.0 = active[day["date"].as_str().unwrap_or_default()].as_u64().unwrap_or_default();
-                        entry.1 += day["totalTokens"].as_u64().unwrap_or_default();
-                        entry.2 += day["estimatedCost"].as_f64().unwrap_or_default();
-                    }
-                }
+                let days = daily(report);
                 if name == "anomalies" {
                     let mut values: Vec<_> = days.values().map(|d| d.1 as f64).filter(|n| *n > 0.0).collect();
                     let mut spikes = vec![];
@@ -133,6 +124,21 @@ impl Client {
         output["freshForSeconds"] = json!(60);
         Ok(output)
     }
+}
+
+/// Active seconds, tokens and cost per date, including days that have only one of them.
+fn daily(report: &Value) -> BTreeMap<&str, (u64, u64, f64)> {
+    let mut days: BTreeMap<&str, (u64, u64, f64)> = BTreeMap::new();
+    for (date, seconds) in report["activeDays"].as_object().into_iter().flatten() {
+        days.entry(date).or_default().0 = seconds.as_u64().unwrap_or_default();
+    }
+    let all = rows(&report["periods"]).iter().find(|p| p["id"] == "all").unwrap_or(&Value::Null);
+    for day in rows(&all["projects"]).iter().flat_map(|project| rows(&project["days"])) {
+        let entry = days.entry(day["date"].as_str().unwrap_or_default()).or_default();
+        entry.1 += day["totalTokens"].as_u64().unwrap_or_default();
+        entry.2 += day["estimatedCost"].as_f64().unwrap_or_default();
+    }
+    days
 }
 
 #[cfg(target_os = "linux")]
@@ -373,6 +379,14 @@ pub fn advice(args: &Value, plans: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn days_with_only_activity_or_only_usage_are_listed() {
+        let report = json!({"activeDays":{"2026-12-08":300},"periods":[{"id":"all","projects":[
+            {"days":[{"date":"2026-12-09","totalTokens":5,"estimatedCost":0.5}]},{"days":[{"date":"2026-12-09","totalTokens":2}]}]}]});
+        let days = daily(&report);
+        assert_eq!(days["2026-12-08"], (300, 0, 0.0));
+        assert_eq!(days["2026-12-09"], (0, 7, 0.5));
+    }
     #[test]
     fn samples_skip_guest_duplicates_and_reject_discontinuous_counters() {
         assert_eq!(parse_cpu("cpu 10 20 30 40 5 6 7 8 90 100"), Some((126, 45)));

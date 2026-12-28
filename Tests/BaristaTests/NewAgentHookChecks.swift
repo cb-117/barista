@@ -26,23 +26,29 @@ func newAgentHookChecks() throws {
     try AgentHooks.uninstall(agent: .copilot, settings: copilot)
     precondition(!FileManager.default.fileExists(atPath: copilot.path), "Removes a file that only held Barista's hooks")
 
-    // After the app moves, only untouched hooks are repaired without asking.
+    // After the app moves, only the missing path changes; whatever someone edited stays.
     let claude = folder.appendingPathComponent("settings.json")
     let here = folder.appendingPathComponent("It's here/barista").path, gone = folder.appendingPathComponent("It's gone/barista").path
     try FileManager.default.createDirectory(atPath: (here as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
     try Data().write(to: URL(fileURLWithPath: here))
     try AgentHooks.install(cliPath: here, agent: .claude, settings: claude)
-    precondition(!AgentHooks.onlyMoved(agent: .claude, settings: claude), "Another copy still exists")
-    try AgentHooks.install(cliPath: gone, agent: .claude, settings: claude)
-    precondition(AgentHooks.onlyMoved(agent: .claude, settings: claude), "A moved app is repaired")
-    var edited = try JSONSerialization.jsonObject(with: Data(contentsOf: claude)) as! [String: Any]
-    var kept = edited["hooks"] as! [String: Any]
-    kept["PreToolUse"] = nil
-    edited["hooks"] = kept
-    try JSONSerialization.data(withJSONObject: edited).write(to: claude)
-    precondition(!AgentHooks.onlyMoved(agent: .claude, settings: claude), "Hooks someone edited are left alone")
+    let untouched = try Data(contentsOf: claude)
+    try AgentHooks.repairMoved(cliPath: cli, agent: .claude, settings: claude)
+    precondition((try? Data(contentsOf: claude)) == untouched, "A copy that still exists is left alone")
+    func edited(_ path: String) -> NSDictionary {
+        let command = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "' "
+        return ["model": "sonnet", "statusLine": ["type": "command", "command": command + "statusline --chain 0123456789abcdef", "padding": 2],
+                "hooks": ["PreToolUse": [["matcher": "Bash", "hooks": [["type": "command", "command": command + "hook", "timeout": 2, "async": true],
+                                                                       ["type": "command", "command": "say hook"]]]],
+                          "SessionStart": [["hooks": [["type": "command", "command": command + "hook"]]]]]]
+    }
+    try JSONSerialization.data(withJSONObject: edited(gone)).write(to: claude)
+    try AgentHooks.repairMoved(cliPath: here, agent: .claude, settings: claude)
+    let repaired = try JSONSerialization.jsonObject(with: Data(contentsOf: claude)) as! NSDictionary
+    precondition(repaired == edited(here), "Only the path changes")
     try AgentHooks.install(cliPath: gone, agent: .copilot, settings: copilot)
-    precondition(AgentHooks.onlyMoved(agent: .copilot, settings: copilot), "Copilot's per-event commands count too")
+    try AgentHooks.repairMoved(cliPath: here, agent: .copilot, settings: copilot)
+    precondition(AgentHooks.isFullyInstalled(cliPath: here, agent: .copilot, settings: copilot), "Copilot's per-event commands move too")
     try AgentHooks.uninstall(agent: .copilot, settings: copilot)
 
     // Grok: Claude's shape, with its three ways a turn ends, and someone else's hook left alone.

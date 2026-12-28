@@ -289,6 +289,8 @@ final class AppRuntime: ObservableObject {
                       let deadline = lease.hardDeadline else { continue }
                 activityLeases[app.id] = lease.id
                 activityBurstStart[app.id] = deadline.addingTimeInterval(-ActivityPolicy.hardCap)
+                // Busy until samples show otherwise, so the first one can't end the burst and restart its 8 hours.
+                activityTrackers[app.id] = ActivityTracker(lastBusy: Date())
             }
             confirm(count > 0
                 ? "Updated to Barista \(BaristaVersion.current). \(count == 1 ? "Your session is" : "All \(count) sessions are") still running."
@@ -880,15 +882,14 @@ final class AppRuntime: ObservableObject {
     /// Agents whose connection needs a repair: shown as a badge on Settings → Agents.
     var agentsNeedingAttention: Int { HookAgent.supported.filter { status(of: $0) == .moved }.count }
     /// Hooks point at the CLI inside the app, so moving Barista leaves them pointing at a path that's gone.
-    /// You connected them, so repair them quietly instead of asking again. Hooks you edited are left alone.
+    /// You connected them, so repair them quietly instead of asking again. Anything you edited stays.
     /// Only for an installed copy: a build run from a source folder must never repoint your real hooks.
     func repairMovedAgents() {
         let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
         guard path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else { return refreshAgentStatus() }
         refreshAgentStatus()
-        for agent in HookAgent.supported where status(of: agent) == .moved && AgentHooks.onlyMoved(agent: agent) {
-            try? AgentHooks.install(cliPath: cliPath, agent: agent)
-            if agent == .claude, ClaudeStatusLine.status() != .notConnected { try? ClaudeStatusLine.install(cliPath: cliPath) }
+        for agent in HookAgent.supported where status(of: agent) == .moved {
+            try? AgentHooks.repairMoved(cliPath: cliPath, agent: agent)
         }
         refreshAgentStatus()
     }

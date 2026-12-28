@@ -58,25 +58,17 @@ public enum MCPConfig {
 
     // MARK: Reading
 
+    /// The command Barista wrote, nil when there's no entry, or "" for one someone customized.
     static func installedCommand(_ agent: HookAgent, url: URL) -> String? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         if agent == .codex {
             let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
-            guard let range = text.range(of: "[mcp_servers.\(name)]") else { return nil }
-            let after = text[range.upperBound...]
-            let section = after.range(of: "\n[").map { after[..<$0.lowerBound] } ?? after
-            guard section.split(separator: "\n").contains(where: { $0.filter { !$0.isWhitespace } == "args=[\"mcp\"]" }) else { return "" }
-            for line in section.split(separator: "\n") where line.trimmingCharacters(in: .whitespaces).hasPrefix("command") {
-                if let first = line.firstIndex(of: "\""), let last = line.lastIndex(of: "\""), first < last {
-                    return String(line[line.index(after: first)..<last]).replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
-                }
-            }
-            return nil
+            do { return try tomlEntry(text.components(separatedBy: "\n"))?.command } catch { return "" }
         }
         let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        guard let entry = (root?["mcpServers"] as? [String: Any])?[name] as? [String: Any] else { return nil }
-        guard entry["args"] as? [String] == ["mcp"] else { return "" }
-        return entry["command"] as? String
+        guard let entry = (root?["mcpServers"] as? [String: Any])?[name] else { return nil }
+        guard (try? requireManaged(entry, agent: agent)) != nil else { return "" }
+        return (entry as? [String: Any])?["command"] as? String
     }
 
     // MARK: Writing

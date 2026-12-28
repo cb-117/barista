@@ -160,15 +160,54 @@ public enum AgentHooks {
         }
     }
 
-    /// True when Barista's own hooks are complete and unchanged, but run a CLI that no longer exists: the app
-    /// was moved. Hooks someone edited (a removed event, a narrower matcher) are theirs to repair.
-    public static func onlyMoved(agent: HookAgent, settings: URL? = nil) -> Bool {
-        guard let command = installedCommands(agent: agent, settings: settings).first,
-              let end = command.range(of: " " + agent.hookArguments, options: .backwards) else { return false }
-        let word = command[..<end.lowerBound]
-        guard word.count > 2, word.hasPrefix("'"), word.hasSuffix("'") else { return false }
-        let path = word.dropFirst().dropLast().replacingOccurrences(of: "'\\''", with: "'")
-        return !FileManager.default.fileExists(atPath: path) && isFullyInstalled(cliPath: path, agent: agent, settings: settings)
+    /// After the app moved, points Barista's own hooks (and, for Claude, its status line) at the CLI's new
+    /// place. Only the path of a CLI that no longer exists changes: events, matchers, timeouts and anything
+    /// else someone edited stay as they are, and nothing is added.
+    public static func repairMoved(cliPath: String, agent: HookAgent, settings: URL? = nil) throws {
+        let url = settings ?? agent.defaultSettingsURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try edit(url) { root in
+            var root = root
+            var changed = false
+            func moved(_ hook: [String: Any], _ keys: [String], verb: String, ours: (String) -> Bool) -> [String: Any] {
+                var hook = hook
+                for key in keys {
+                    guard let command = hook[key] as? String, ours(command),
+                          let new = relocated(command, verb: verb, to: cliPath) else { continue }
+                    hook[key] = new
+                    changed = true
+                }
+                return hook
+            }
+            if var hooks = root["hooks"] as? [String: Any] {
+                for (event, value) in hooks {
+                    guard let groups = value as? [[String: Any]] else { continue }
+                    hooks[event] = groups.map { group -> [String: Any] in
+                        guard let entries = group["hooks"] as? [[String: Any]] else {
+                            return moved(group, ["command", "bash"], verb: " hook", ours: isOurs)
+                        }
+                        var group = group
+                        group["hooks"] = entries.map { moved($0, ["command"], verb: " hook", ours: isOurs) }
+                        return group
+                    }
+                }
+                root["hooks"] = hooks
+            }
+            if agent == .claude, let line = root["statusLine"] as? [String: Any] {
+                root["statusLine"] = moved(line, ["command"], verb: " statusline", ours: ClaudeStatusLine.isOurs)
+            }
+            return changed ? .write(root) : .keep
+        }
+    }
+
+    /// `command` (one of ours) running `cliPath` instead, or nil if the CLI it runs still exists.
+    private static func relocated(_ command: String, verb: String, to cliPath: String) -> String? {
+        guard let end = command.range(of: verb, options: .backwards)?.lowerBound else { return nil }
+        let prefix = command.hasPrefix("& ") ? "& " : ""
+        var path = String(command[..<end].dropFirst(prefix.count))
+        if path.hasPrefix("'") { path = path.dropFirst().dropLast().replacingOccurrences(of: "'\\''", with: "'") }
+        guard path.hasPrefix("/"), path != cliPath, !FileManager.default.fileExists(atPath: path) else { return nil }
+        return prefix + "'" + cliPath.replacingOccurrences(of: "'", with: "'\\''") + "'" + command[end...]
     }
 
     private static func ourHooks(in group: [String: Any]) -> [[String: Any]] {

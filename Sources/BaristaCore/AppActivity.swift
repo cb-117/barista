@@ -107,7 +107,8 @@ public struct ActivityTracker: Sendable {
     private var intervals: [(end: Date, seconds: Double, cpu: Double)] = []
     private var lastSample: Date?
     public private(set) var lastBusy: Date?
-    public init() {}
+    /// `lastBusy`: when the app was known to be busy, for one carried over from before an update.
+    public init(lastBusy: Date? = nil) { self.lastBusy = lastBusy }
 
     /// Records the app's per-process CPU times (empty when it isn't running). Returns whether it's busy.
     public mutating func record(_ cpu: [Int32: Double], at time: Date) -> Bool {
