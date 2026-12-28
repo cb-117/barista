@@ -9,6 +9,25 @@ new version and date, and start a fresh **Unreleased** section above it.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-28
+
+- **Claude sign-in shows its result.** Agents > Accounts now says whether Claude and ChatGPT are connected, signed out, expired or need keychain access. Before, the card looked the same after a successful sign-in. Signing in continues if you leave the page. A new login replaces the old one right away, and the last account’s limits are cleared.
+- **Grok Build connects from the desktop app.** Barista now supports the Grok Build app, formerly Cursor, and the older `cursor-agent` command as well as the `grok` CLI. Connect Grok Build once in Agents to cover whichever you use. You can also disconnect it when it needs repair. If an earlier version removed your Cursor hooks, connect Grok Build to restore them.
+- **Limits > Refresh asks your accounts again.** It used to re-read local logs only.
+- **Extra usage no longer counts as a used-up plan.** The panel shows your session limit, and workload advice no longer holds back agents because an optional extra-usage budget is spent.
+- The sidebar highlights Help, not Settings, when Help is open.
+- Opening Usage from the Dashboard no longer replaces your saved usage period.
+- **Fixed a crash when a usage log had an empty model name.** Barista could quit every time it opened. That usage now counts as “unknown”.
+- **Connecting several agents reports each result.** If one agent’s settings can’t be changed, Barista says so instead of saying they all connected.
+- Agents you have installed but never run now have a Connect button on Mac. A connected agent shows when local access is off and lets you turn it on.
+- The Allow access button stays after a restart if you turned down the keychain prompt.
+- A newer reply without plan limits no longer hides the limits Barista already has.
+- Typing works right away in the ⌘K search.
+- Models and Spend show requests instead of a turn count that was always zero for Claude and Codex.
+- In privacy mode, a project or model keeps the same number across the filters and tables.
+- Prompts keeps conversations you archived in Codex. The weekly summary opens the week it describes.
+- Agents recognizes a Claude MCP server you added with Copy MCP setup.
+
 ## [0.2.1] - 2026-12-28
 
 - **Fixed a crash on Mac.** Barista 0.2.0 could quit when you opened Usage, Projects, Models, Spend or History if some agent activity had no project folder.

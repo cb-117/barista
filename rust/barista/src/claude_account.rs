@@ -163,6 +163,15 @@ pub fn refresh() -> Result<(), Skipped> {
 }
 
 fn save(directory: &Path, usage: &Value) -> Result<(), String> {
+    // A reply without plan limits keeps the last ones until they reset.
+    let plan = |usage: &Value, open: f64| {
+        windows(usage)
+            .iter()
+            .any(|w| w.id != "extra_usage" && (open == 0.0 || w.resets_at.is_some_and(|at| at > open)))
+    };
+    if !plan(usage, 0.0) && read(directory, now()).is_some_and(|last| plan(&last.rate_limits, now())) {
+        return Ok(());
+    }
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let record = json!({"observedAt": format_date(now()), "usage": cached_usage(usage)});
     write_atomically(&directory.join(ACCOUNT_LIMITS_FILE), to_json(&record).as_bytes()).map_err(|e| e.to_string())

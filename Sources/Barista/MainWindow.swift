@@ -60,8 +60,17 @@ final class MainNavigation: ObservableObject {
     @Published var compare = false
     @Published var query = UsageQuery(range: UsageRange(rawValue: UserDefaults.standard.string(forKey: "usagePeriod") ?? "") ?? .week) {
         didSet {
-            if query.range != .custom { UserDefaults.standard.set(query.range.rawValue, forKey: "usagePeriod") }
+            if !drillingIn, query.range != oldValue.range, query.range != .custom {
+                UserDefaults.standard.set(query.range.rawValue, forKey: "usagePeriod")
+            }
         }
+    }
+    private var drillingIn = false
+    /// Show a period for one look, keeping the period you chose for next time.
+    func drillIn(_ range: UsageRange) {
+        drillingIn = true
+        query = UsageQuery(range: range)
+        drillingIn = false
     }
     @Published var sessionID: String?
     var onCompactChange: ((Bool) -> Void)?
@@ -74,6 +83,17 @@ final class MainNavigation: ObservableObject {
         } else {
             page = destination
         }
+    }
+
+    /// The seven days from a local date (yyyy-MM-dd), the same ones wherever you've travelled since.
+    func week(from monday: String) {
+        let parts = monday.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3,
+              let start = Calendar(identifier: .gregorian).date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return }
+        var week = UsageQuery(range: .custom)
+        week.from = start
+        week.through = Calendar.current.date(byAdding: .day, value: 6, to: start) ?? start
+        query = week
     }
 
     func day(_ date: Date) {
@@ -122,7 +142,9 @@ struct MainSidebar: View {
     }
 
     private func action(_ page: MainPage, _ title: String, _ symbol: String) -> some View {
-        let selected = navigation.page == page
+        // Settings and Help are two views of one page.
+        let shown = navigation.page == .general && navigation.configuration == .about ? .about : navigation.page
+        let selected = shown == page
         return Button { navigation.show(page) } label: {
             HStack(spacing: 9) {
                 Image(systemName: symbol).frame(width: 18)
@@ -297,12 +319,12 @@ private struct WorkspaceCommands: View {
             Action("Keep awake until stopped", "infinity") { runtime.startManual(seconds: nil) },
             Action("Stop my timer", "stop.circle") { runtime.session.stopManual() },
             Action("Toggle privacy mode", "eye.slash") { runtime.privacyMode.toggle() },
-            Action("Refresh usage", "arrow.clockwise") { runtime.refreshUsage(force: true) }
+            Action("Refresh usage", "arrow.clockwise") { runtime.refreshLimits() }
         ]
         if !privacy {
             for project in runtime.usage?.periods.first(where: { $0.period == .all })?.projects ?? [] {
                 items.append(Action(project.name, "folder") {
-                    navigation.query = UsageQuery(range: .all)
+                    navigation.drillIn(.all)
                     navigation.query.project = project.project ?? ""
                     navigation.page = .projects
                 })
@@ -360,7 +382,8 @@ private struct WorkspaceCommands: View {
         .frame(maxWidth: 500, maxHeight: 364)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
         .shadow(color: .black.opacity(0.2), radius: 16, y: 6)
-        .onAppear { typing = true }
+        // The page behind gives up focus as the palette appears, so ask for it afterwards.
+        .onAppear { DispatchQueue.main.async { typing = true } }
         .onReceive(navigation.moveSelection) { offset in
             guard !choices.isEmpty else { return }
             selected = min(choices.count - 1, max(0, selected + offset))

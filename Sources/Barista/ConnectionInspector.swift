@@ -14,7 +14,8 @@ struct ConnectionInspector: View {
     @State private var confirmClear = false
 
     private var executable: URL? {
-        ProviderSession.executable(agent.rawValue)
+        // Grok Build's older CLI keeps its Cursor name.
+        ProviderSession.executable(agent.rawValue) ?? (agent == .grok ? ProviderSession.executable("cursor-agent") : nil)
     }
     private var usage: AgentUsage? {
         runtime.usage?.periods.first { $0.period == .today }?.agents.first { $0.agent.rawValue == agent.rawValue }

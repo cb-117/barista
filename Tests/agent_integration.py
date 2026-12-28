@@ -324,6 +324,35 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
         assert not claude_sessions()
         print('PASS Claude inside Grok: only the Grok session itself is skipped', flush=True)
 
+        # The grok CLI may run its own hooks and the desktop app's. With its Stop hook missing, both run: one lease, one prompt.
+        grok_home = Path(temporary) / 'grok-both'
+        (grok_home / '.cursor').mkdir(parents=True); (grok_home / '.grok').mkdir()
+        grok_data = grok_home / 'data'; grok_data.mkdir()
+        (grok_data / 'prompt-settings.json').write_text('{"grok": true}')
+        grok_env = {**isolated, 'HOME': str(grok_home), 'USERPROFILE': str(grok_home), 'CFFIXED_USER_HOME': str(grok_home),
+                    'GROK_HOME': str(grok_home / '.grok'), 'BARISTA_DATA_DIR': str(grok_data), 'GROK_HOOK_EVENT': ''}
+        if os.name != 'nt':
+            subprocess.run([str(cli), 'hooks', 'install', '--agent', 'grok'], check=True, capture_output=True, env=grok_env, timeout=10)
+            native = grok_home / '.grok' / 'hooks' / 'barista.json'
+            partial = json.loads(native.read_text()); del partial['hooks']['Stop']; native.write_text(json.dumps(partial))
+            def both(agent, event):
+                payload = {'session_id': 'both', 'conversation_id': 'both', 'generation_id': 'g', 'hook_event_name': event, 'prompt': 'Invented', 'cwd': '/tmp/both'}
+                subprocess.run([str(cli), 'hook', '--agent', agent, '--socket', path, '--no-launch'], check=True, input=json.dumps(payload),
+                               capture_output=True, text=True, timeout=10, env={**grok_env, 'GROK_SESSION_ID': 'both'})
+            def grok_sessions():
+                return [s for s in invoke('status')['state']['sessions'] if s['title'].startswith('Grok Build')]
+            both('grok', 'UserPromptSubmit'); both('cursor', 'beforeSubmitPrompt')
+            assert len(grok_sessions()) == 1, grok_sessions()
+            assert len((grok_data / 'prompts.jsonl').read_text().splitlines()) == 1, 'the prompt is saved once'
+            both('cursor', 'stop')
+            assert not grok_sessions(), 'the desktop hook ends the shared lease'
+            # A CLI hook left behind by a deleted copy can't save the prompt, so the desktop hook does.
+            native.write_text(native.read_text().replace(str(cli.resolve()), '/Invented/barista'))
+            assert '/Invented/barista' in native.read_text(), native.read_text()
+            both('cursor', 'beforeSubmitPrompt'); both('cursor', 'stop')
+            assert len((grok_data / 'prompts.jsonl').read_text().splitlines()) == 2 and not grok_sessions()
+            print('PASS Grok Build with incomplete CLI hooks: one lease, one saved prompt, released on stop', flush=True)
+
         # barista setup connects every agent found for this user, then confirms Barista is running.
         home = Path(temporary) / 'home'
         (home / '.claude').mkdir(parents=True); (home / '.codex').mkdir()

@@ -44,8 +44,26 @@ public enum HookAgent: String, CaseIterable, Sendable {
             return base.appendingPathComponent("hooks/barista.json")
         }
     }
-    /// The agent has been used by this account (its config folder exists).
-    public var isInstalled: Bool {
+    /// The hook files to manage for this agent. Grok Build is two programs: the `grok` CLI reads
+    /// ~/.grok/hooks, while its desktop app and the older `agent` CLI (both formerly Cursor) still read
+    /// ~/.cursor/hooks.json. Connecting it covers whichever this account uses.
+    public var surfaces: [HookAgent] {
+        guard self == .grok else { return [self] }
+        let used = [HookAgent.grok, .cursor].filter(\.isUsed)
+        return used.isEmpty ? [.grok] : used
+    }
+    /// The agent has been used by this account (a config folder exists), or, for Grok Build, its command is installed.
+    public var isInstalled: Bool { surfaces.contains(where: \.isUsed) }
+    /// Grok Build's two commands can be installed before their folders exist.
+    private var isUsed: Bool {
+        if hasConfigFolder { return true }
+        switch self {
+        case .grok: return ProviderSession.executable("grok") != nil
+        case .cursor: return ProviderSession.executable("cursor-agent") != nil
+        default: return false
+        }
+    }
+    private var hasConfigFolder: Bool {
         var folder = defaultSettingsURL.deletingLastPathComponent()
         // Copilot's and Grok's hooks folder may not exist yet; the agent's own folder is enough.
         if self == .copilot || self == .grok { folder = folder.deletingLastPathComponent() }
@@ -117,21 +135,46 @@ public enum AgentHooks {
         return isBarista(String(command.dropLast(suffix.count)))
     }
     /// The executable word of a command Barista generated: a quoted or plain path to `barista`.
-    static func isBarista(_ executable: String) -> Bool {
+    static func baristaPath(_ executable: String) -> String? {
         let path: String
         if executable.hasPrefix("'") {
             // A single-quoted word where embedded quotes appear only as '\''.
-            guard executable.count >= 2, executable.hasSuffix("'") else { return false }
+            guard executable.count >= 2, executable.hasSuffix("'") else { return nil }
             let body = String(executable.dropFirst().dropLast())
             let parts = body.components(separatedBy: "'\\''")
-            guard !parts.contains(where: { $0.contains("'") }) else { return false }
+            guard !parts.contains(where: { $0.contains("'") }) else { return nil }
             path = parts.joined(separator: "'")
         } else {
             let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/._-+@"))
-            guard !executable.isEmpty, executable.unicodeScalars.allSatisfy({ safe.contains($0) && $0.isASCII }) else { return false }
+            guard !executable.isEmpty, executable.unicodeScalars.allSatisfy({ safe.contains($0) && $0.isASCII }) else { return nil }
             path = executable
         }
-        return path == "barista" || (path.hasPrefix("/") && path.hasSuffix("/barista"))
+        return path == "barista" || (path.hasPrefix("/") && path.hasSuffix("/barista")) ? path : nil
+    }
+    static func isBarista(_ executable: String) -> Bool { baristaPath(executable) != nil }
+
+    public enum Connection: Sendable { case connected, incomplete, disconnected }
+
+    /// How the agent's own hook files stand, across every surface it has.
+    public static func connection(cliPath: String, agent: HookAgent) -> Connection {
+        let surfaces = agent.surfaces
+        if surfaces.allSatisfy({ isFullyInstalled(cliPath: cliPath, agent: $0) }) { return .connected }
+        return surfaces.allSatisfy { installedCommands(agent: $0).isEmpty } ? .disconnected : .incomplete
+    }
+    public static func connect(cliPath: String, agent: HookAgent) throws {
+        try each(agent.surfaces) { try install(cliPath: cliPath, agent: $0) }
+    }
+    /// Covers both Grok Build files, even when its folder looks unused.
+    public static func disconnect(agent: HookAgent) throws {
+        try each(agent == .grok ? [.grok, .cursor] : [agent]) { try uninstall(agent: $0) }
+    }
+    /// One unreadable file doesn't stop the other; the first failure is reported afterwards.
+    private static func each(_ surfaces: [HookAgent], _ body: (HookAgent) throws -> Void) throws {
+        var failure: Error?
+        for surface in surfaces {
+            do { try body(surface) } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
     }
 
     /// Commands Barista has installed, or an empty array when not connected.
@@ -143,6 +186,15 @@ public enum AgentHooks {
             for (_, command) in ourEntries(hooks, event: event) where !found.contains(command) { found.append(command) }
         }
         return found
+    }
+
+    /// Whether the agent's own file has a Barista hook for this event that can still run.
+    public static func handles(_ event: String, agent: HookAgent) -> Bool {
+        guard let root = try? read(agent.defaultSettingsURL), let hooks = root["hooks"] as? [String: Any] else { return false }
+        return ourEntries(hooks, event: event).contains { _, command in
+            guard let path = baristaPath(String(command.dropLast(agent.hookArguments.count + 1))) else { return false }
+            return path == "barista" || FileManager.default.isExecutableFile(atPath: path)
+        }
     }
 
     /// True when every event Barista needs runs exactly this CLI, with tool events matching all tools.

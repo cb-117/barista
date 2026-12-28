@@ -88,21 +88,13 @@ struct AgentsPage: View {
         let connectable = HookAgent.supported.filter { [.disconnected, .moved].contains(runtime.status(of: $0)) }
         Section {
             ForEach(HookAgent.supported, id: \.self) { AgentCard(runtime: runtime, agent: $0) }
-            if [.connected, .moved].contains(runtime.status(of: .cursor)) {
-                LabeledContent {
-                    Button("Disconnect") { runtime.setConnected(.cursor, false) }
-                } label: {
-                    Text("Cursor")
-                    Text("No longer supported. Grok Build takes its place. Past Cursor usage stays in your reports.")
-                }
-            }
         } header: {
             HStack {
                 Text("Coding agents")
                 Spacer()
                 if !connectable.isEmpty {
                     Button(connectable.count == 1 ? "Connect \(connectable[0].displayName)" : "Connect all") {
-                        for agent in connectable { runtime.setConnected(agent, true) }
+                        runtime.connect(connectable)
                     }
                     .controlSize(.small)
                 }
@@ -196,12 +188,13 @@ private struct AgentCard: View {
                 case .connected:
                     Menu("Connected") {
                         Button("Reconnect") { runtime.setConnected(agent, true) }
-                        Button("Show settings file") { NSWorkspace.shared.activateFileViewerSelecting([agent.defaultSettingsURL]) }
+                        Button("Show settings file") { NSWorkspace.shared.activateFileViewerSelecting(agent.surfaces.map(\.defaultSettingsURL)) }
                         Divider()
                         Button("Disconnect", role: .destructive) { runtime.setConnected(agent, false) }
                     }
                     .menuStyle(.borderlessButton).fixedSize()
                 case .moved:
+                    Button("Disconnect") { runtime.setConnected(agent, false) }
                     Button("Repair") { runtime.setConnected(agent, true) }.buttonStyle(.borderedProminent)
                 case .disconnected:
                     Button("Connect") { runtime.setConnected(agent, true) }.buttonStyle(.borderedProminent)
@@ -211,6 +204,13 @@ private struct AgentCard: View {
             }
             ConnectionInspector(runtime: runtime, agent: agent)
             Text(detail(status)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if status == .connected, !runtime.agentAccess {
+                HStack(spacing: 6) {
+                    Image(systemName: "pause.circle").foregroundStyle(.orange)
+                    Text("Paused: local CLI and MCP access is off.").font(.caption)
+                    Button("Turn on") { runtime.agentAccess = true }.buttonStyle(.link).font(.caption)
+                }
+            }
             if agent == .codex, status == .connected {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle").foregroundStyle(.secondary)
@@ -255,8 +255,8 @@ private struct AgentCard: View {
         case (.copilot, .connected): "Keeps your Mac awake while GitHub Copilot CLI works."
         case (.copilot, .disconnected): "Adds ~/.copilot/hooks/barista.json. Copilot CLI loads it on its next session."
         case (.copilot, .notFound): "Install GitHub Copilot CLI and run it once, then connect here."
-        case (.grok, .connected): "Keeps your Mac awake while Grok Build works. Barista ignores Grok’s copy of Claude’s hooks, so nothing counts twice."
-        case (.grok, .disconnected): "Adds ~/.grok/hooks/barista.json. Grok Build trusts your own hooks folder."
+        case (.grok, .connected): "Keeps your Mac awake while the Grok Build app or CLI works. Barista ignores Grok’s copy of Claude’s hooks, so nothing counts twice."
+        case (.grok, .disconnected): "Adds Barista’s hooks for the Grok Build CLI (~/.grok) and desktop app (~/.cursor), whichever you use."
         case (.grok, .notFound): "Install Grok Build and run it once, then connect here."
         }
     }
@@ -554,8 +554,6 @@ struct FooterText: View {
 private struct AccountCard: View {
     @ObservedObject var runtime: AppRuntime
     let plan: UsageAgent
-    @State private var signingIn = false
-    @State private var status: String?
 
     var body: some View {
         let limits = runtime.usage?.limits.first { $0.agent == plan }
@@ -570,10 +568,17 @@ private struct AccountCard: View {
                     Text("\(source) · \(date.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if let state = connection(claude) {
+                HStack(spacing: 5) {
+                    Circle().fill(state.color).frame(width: 6, height: 6)
+                    Text(state.text).font(.caption).foregroundStyle(.secondary)
+                }.accessibilityElement(children: .combine)
+            }
             if claude {
                 Toggle("Show limits from your Claude account", isOn: $runtime.claudeAccountLimits)
                 HStack {
-                    Button("Sign in with Claude Code…") { login() }.disabled(signingIn)
+                    Button(runtime.claudeAccountLimits && runtime.claudeAccount == .signedIn ? "Switch account…" : "Sign in with Claude Code…") { runtime.signInToClaude() }
+                        .disabled(runtime.claudeSigningIn)
                     if ClaudeStatusLine.status() == .notConnected {
                         Button("Connect status line") { runtime.addClaudeStatusLine() }
                     }
@@ -581,7 +586,7 @@ private struct AccountCard: View {
                         Button("Allow access…") { runtime.allowClaudeAccess() }
                     }
                 }
-                if let status { Text(status).font(.caption) }
+                if let message = runtime.claudeSignInMessage { Text(message).font(.caption) }
                 Text("Barista asks Anthropic with Claude Code’s saved login, about every five minutes. Signing in here changes Claude Code’s account.").font(.caption).foregroundStyle(.secondary)
             } else {
                 Toggle("Show limits from your ChatGPT account", isOn: $runtime.codexAccountLimits)
@@ -591,30 +596,18 @@ private struct AccountCard: View {
         }
         .padding(.vertical, 5)
     }
-    private func login() {
-        guard let binary = ProviderSession.executable("claude") else {
-            status = "Install Claude Code, then use its /login command."
-            return
+
+    /// One line on whether the saved login works; nil while limits are off, when Barista never checks it.
+    private func connection(_ claude: Bool) -> (text: String, color: Color)? {
+        guard claude ? runtime.claudeAccountLimits : runtime.codexAccountLimits else { return nil }
+        let agent = claude ? "Claude Code" : "Codex"
+        return switch claude ? runtime.claudeAccount : runtime.codexAccount {
+        case .checking: ("Checking…", .secondary)
+        case .signedIn: ("Connected", .green)
+        case .signedOut: ("Not signed in to \(agent)", .secondary)
+        case .expired: ("\(agent)’s login has expired", .orange)
+        case .needsPermission: ("Needs access to \(agent)’s login", .orange)
+        case .failed(let message): (message, .orange)
         }
-        signingIn = true
-        status = "Complete sign-in in Claude Code’s browser window."
-        let process = Process()
-        process.executableURL = binary
-        process.arguments = ["auth", "login"]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            Task {
-                for _ in 0..<180 where process.isRunning { try? await Task.sleep(for: .seconds(1)) }
-                if process.isRunning { process.terminate() }
-                signingIn = false
-                if !process.isRunning && process.terminationStatus == 0 {
-                    status = "Claude Code signed in."
-                    runtime.claudeAccountLimits = true
-                } else { status = "Sign-in did not finish. Use /login in Claude Code." }
-            }
-        } catch { signingIn = false; status = "Could not open Claude Code." }
     }
 }

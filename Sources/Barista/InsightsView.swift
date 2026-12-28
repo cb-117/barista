@@ -24,7 +24,7 @@ struct InsightsView: View {
                 Text("Plan capacity").font(.title2.weight(.semibold))
                 Spacer()
                 if runtime.isRefreshingUsage { ProgressView().controlSize(.small) }
-                else { Button("Refresh") { runtime.refreshUsage(force: true) }.buttonStyle(.link) }
+                else { Button("Refresh") { runtime.refreshLimits() }.buttonStyle(.link) }
             }
             ForEach((runtime.usage?.limits ?? []).filter { $0.agent != .cursor }, id: \.agent) { plan in
                 VStack(alignment: .leading, spacing: 8) {
@@ -64,6 +64,10 @@ struct InsightsView: View {
     private func unavailableText(_ agent: UsageAgent) -> String {
         switch agent {
         case .claude where runtime.claudeNeedsPermission: "Barista needs your permission to read Claude Code’s login. Allow access under Agents → Accounts."
+        case .claude where runtime.claudeAccountLimits && runtime.claudeAccount == .expired:
+            "Claude Code’s login has expired. Open Claude Code to renew it, or sign in again under Agents → Accounts."
+        case .codex where runtime.codexAccountLimits && runtime.codexAccount == .expired:
+            "Codex’s login has expired. Open Codex to renew it."
         case .claude: "No data yet. Turn on Claude under Agents → Accounts, or run Claude Code once."
         case .codex: "No data yet. Turn on ChatGPT under Agents → Accounts, or run Codex once."
         case .cursor: "Cursor doesn’t share plan limits with other apps."

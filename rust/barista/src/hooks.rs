@@ -100,8 +100,34 @@ impl HookAgent {
             }
         }
     }
-    /// The agent has been used by this account (its config folder exists).
+    /// The hook files to manage for this agent. Grok Build is two programs: the `grok` CLI reads
+    /// ~/.grok/hooks, while its desktop app and the older `agent` CLI (both formerly Cursor) still read
+    /// ~/.cursor/hooks.json. Connecting it covers whichever this account uses.
+    pub fn surfaces(self) -> Vec<HookAgent> {
+        if self != Self::Grok {
+            return vec![self];
+        }
+        let used: Vec<_> = [Self::Grok, Self::Cursor].into_iter().filter(|a| a.is_used()).collect();
+        if used.is_empty() {
+            vec![Self::Grok]
+        } else {
+            used
+        }
+    }
+    /// The agent has been used by this account (a config folder exists), or, for Grok Build, its command is installed.
     pub fn is_installed(self) -> bool {
+        self.surfaces().into_iter().any(Self::is_used)
+    }
+    /// Grok Build's two commands can be installed before their folders exist.
+    fn is_used(self) -> bool {
+        self.has_config_folder()
+            || match self {
+                Self::Grok => on_path("grok"),
+                Self::Cursor => on_path("cursor-agent"),
+                _ => false,
+            }
+    }
+    fn has_config_folder(self) -> bool {
         let levels = if matches!(self, Self::Copilot | Self::Grok) { 2 } else { 1 };
         self.default_settings().ancestors().nth(levels).is_some_and(Path::is_dir)
     }
@@ -181,35 +207,35 @@ pub fn is_ours(command: &str) -> bool {
 }
 
 /// True for a quoted or bare path to this CLI, as `command()` writes it.
-fn is_barista_executable(executable: &str) -> bool {
+fn barista_path(executable: &str) -> Option<String> {
     // PowerShell's call operator, as Cursor's Windows commands use, with a literal ('…') path
     // where an apostrophe is written as ''.
     let powershell = executable.starts_with("& ");
     let executable = executable.strip_prefix("& ").unwrap_or(executable);
     let path = if let Some(body) = executable.strip_prefix('\'').filter(|_| powershell) {
-        let Some(body) = body.strip_suffix('\'') else { return false };
+        let Some(body) = body.strip_suffix('\'') else { return None };
         if body.replace("''", "").contains('\'') {
-            return false;
+            return None;
         }
         body.replace("''", "'")
     } else if let Some(body) = executable.strip_prefix('\'') {
         // A single-quoted word where embedded quotes appear only as '\''.
-        let Some(body) = body.strip_suffix('\'') else { return false };
+        let Some(body) = body.strip_suffix('\'') else { return None };
         let parts: Vec<&str> = body.split("'\\''").collect();
         if parts.iter().any(|part| part.contains('\'')) {
-            return false;
+            return None;
         }
         parts.join("'")
     } else if let Some(body) = executable.strip_prefix('"') {
-        let Some(body) = body.strip_suffix('"') else { return false };
+        let Some(body) = body.strip_suffix('"') else { return None };
         if body.contains('"') {
-            return false;
+            return None;
         }
         body.to_string()
     } else {
         let safe = |c: char| c.is_ascii_alphanumeric() || "/._-+@".contains(c);
         if executable.is_empty() || !executable.chars().all(safe) {
-            return false;
+            return None;
         }
         executable.to_string()
     };
@@ -221,7 +247,12 @@ fn is_barista_executable(executable: &str) -> bool {
             && path.as_bytes()[1] == b':'
             && matches!(path.as_bytes()[2], b'/' | b'\\'));
     let bare = path == name;
-    (name == "barista" || name == "barista.exe") && (bare || absolute)
+    let ours = (name == "barista" || name == "barista.exe") && (bare || absolute);
+    ours.then_some(path)
+}
+
+fn is_barista_executable(executable: &str) -> bool {
+    barista_path(executable).is_some()
 }
 
 fn event_command(cli_path: &str, agent: HookAgent, event: &str) -> String {
@@ -264,6 +295,69 @@ fn our_hooks(group: &Value) -> Vec<&Value> {
     entries.iter().filter(|hook| is_ours(hook_command(hook).unwrap_or(""))).collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connection {
+    Connected,
+    Incomplete,
+    Disconnected,
+}
+
+/// How the agent's own hook files stand, across every surface it has.
+pub fn connection(cli_path: &str, agent: HookAgent) -> Connection {
+    let surfaces = agent.surfaces();
+    if surfaces.iter().all(|surface| is_fully_installed(cli_path, *surface, None)) {
+        Connection::Connected
+    } else if surfaces.iter().all(|surface| installed_commands(*surface, None).is_empty()) {
+        Connection::Disconnected
+    } else {
+        Connection::Incomplete
+    }
+}
+
+pub fn connect(cli_path: &str, agent: HookAgent) -> Result<()> {
+    each(&agent.surfaces(), |surface| install(cli_path, surface, None))
+}
+
+/// Covers both Grok Build files, even when its folder looks unused.
+pub fn disconnect(agent: HookAgent) -> Result<()> {
+    let surfaces = if agent == HookAgent::Grok {
+        vec![HookAgent::Grok, HookAgent::Cursor]
+    } else {
+        vec![agent]
+    };
+    each(&surfaces, |surface| uninstall(surface, None))
+}
+
+/// One unreadable file doesn't stop the other; the first failure is reported afterwards.
+fn each(surfaces: &[HookAgent], body: impl Fn(HookAgent) -> Result<()>) -> Result<()> {
+    let results: Vec<_> = surfaces.iter().map(|surface| body(*surface)).collect();
+    results.into_iter().collect()
+}
+
+/// Whether a command is installed: on PATH or in one of the usual folders an app's PATH leaves out.
+fn on_path(name: &str) -> bool {
+    let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    folders.extend(dirs::home_dir().map(|home| home.join(".local").join("bin")));
+    folders.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    let extensions: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
+    folders
+        .iter()
+        .filter(|folder| folder.is_absolute())
+        .any(|folder| extensions.iter().any(|ext| is_executable(&folder.join(format!("{name}{ext}")))))
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
+}
+
 /// Commands Barista has installed, or an empty list when not connected.
 pub fn installed_commands(agent: HookAgent, settings: Option<&Path>) -> Vec<String> {
     let url = settings.map(Path::to_path_buf).unwrap_or_else(|| agent.default_settings());
@@ -280,6 +374,20 @@ pub fn installed_commands(agent: HookAgent, settings: Option<&Path>) -> Vec<Stri
         }
     }
     found
+}
+
+/// Whether the agent's own file has a Barista hook for this event that can still run.
+fn handles(event: &str, agent: HookAgent) -> bool {
+    read(&agent.default_settings()).is_ok_and(|root| {
+        root.get("hooks").and_then(Value::as_object).is_some_and(|hooks| {
+            our_entries(hooks, event).iter().any(|(_, command)| {
+                command
+                    .strip_suffix(&format!(" {}", agent.hook_arguments()))
+                    .and_then(barista_path)
+                    .is_some_and(|path| Path::new(&path).components().count() == 1 || is_executable(Path::new(&path)))
+            })
+        })
+    })
 }
 
 /// True when every event Barista needs runs exactly this CLI, with tool events matching all tools.
@@ -798,6 +906,16 @@ fn folder_name(path: &str) -> String {
         .to_string()
 }
 
+/// Whether the grok CLI ran this hook for its own session.
+fn is_grok_session(event: Option<&Value>) -> bool {
+    match std::env::var("GROK_SESSION_ID").ok().filter(|id| !id.is_empty()) {
+        Some(id) => ["session_id", "conversation_id"]
+            .iter()
+            .any(|key| event.and_then(|e| e[*key].as_str()) == Some(id.as_str())),
+        None => std::env::var_os("GROK_HOOK_EVENT").is_some_and(|hook| !hook.is_empty()),
+    }
+}
+
 impl AgentHook {
     pub fn run(&self) {
         // Read everything: a large tool input or output cut short would fail to parse and skip the renewal.
@@ -805,33 +923,40 @@ impl AgentHook {
         let _ = std::io::stdin().read_to_end(&mut input);
         let event: Option<Value> = serde_json::from_slice(&input).ok();
         // Grok invokes Claude hooks too. A nested Claude process can inherit Grok's environment.
-        if self.agent == HookAgent::Claude {
-            let duplicate = match std::env::var("GROK_SESSION_ID").ok().filter(|id| !id.is_empty()) {
-                Some(id) => event.as_ref().and_then(|e| e["session_id"].as_str()) == Some(id.as_str()),
-                None => std::env::var_os("GROK_HOOK_EVENT").is_some_and(|hook| !hook.is_empty()),
-            };
-            if duplicate {
-                return;
-            }
+        if self.agent == HookAgent::Claude && is_grok_session(event.as_ref()) {
+            return;
         }
+        // The grok CLI can run ~/.cursor hooks as well as its own; its own handles the session, if it's complete.
+        let grok_cli = self.agent == HookAgent::Cursor && is_grok_session(event.as_ref());
+        let duplicate = grok_cli && is_fully_installed(&crate::connection::current_executable().to_string_lossy(), HookAgent::Grok, None);
         let name = if self.agent == HookAgent::Copilot {
             self.event_name.as_deref()
         } else {
             event.as_ref().and_then(|e| e["hook_event_name"].as_str())
         };
         if let (Some(event), Some(name)) = (&event, name) {
-            if self.agent != HookAgent::Cursor && name == self.agent.events()[0] {
+            // With incomplete CLI hooks both files may run: one saves the prompt, and both share one lease.
+            let saved_by_cli = duplicate || (grok_cli && handles("UserPromptSubmit", HookAgent::Grok));
+            if !saved_by_cli && name == self.agent.events()[0] {
                 if let Some(text) = event["prompt"].as_str() {
                     let folder = event["workspace_roots"][0]
                         .as_str()
                         .or_else(|| event["cwd"].as_str())
                         .map(folder_name);
-                    crate::mcp::insights::prompts::save(self.agent, text, folder);
+                    // Grok Build's desktop app uses the Cursor hooks.
+                    let agent = if self.agent == HookAgent::Cursor {
+                        HookAgent::Grok
+                    } else {
+                        self.agent
+                    };
+                    crate::mcp::insights::prompts::save(agent, text, folder);
                 }
             }
         }
         if self.agent == HookAgent::Cursor {
-            self.handle_cursor(event.as_ref(), name);
+            if !duplicate {
+                self.handle_cursor(event.as_ref(), name, grok_cli);
+            }
             // Cursor reads JSON from every hook; a prompt hook must say whether to continue.
             if name == Some("beforeSubmitPrompt") {
                 println!("{{\"continue\":true}}");
@@ -857,7 +982,7 @@ impl AgentHook {
 
     /// Cursor sends `conversation_id`, `generation_id`, `model`, and `workspace_roots`. Prompts and
     /// stops are recorded for usage tracking even when Barista isn't running.
-    fn handle_cursor(&self, event: Option<&Value>, name: Option<&str>) {
+    fn handle_cursor(&self, event: Option<&Value>, name: Option<&str>, grok_cli: bool) {
         let (Some(event), Some(name)) = (event, name) else { return };
         let Some(conversation) = event.get("conversation_id").and_then(Value::as_str) else {
             return;
@@ -875,15 +1000,24 @@ impl AgentHook {
             "stop" => crate::usage::record_cursor("stop", conversation, generation, text("model"), root, text("status")),
             _ => {}
         }
-        let Some(key) = HookLeaseStore::key(&format!("cursor-{conversation}")) else {
+        let lease = if grok_cli {
+            format!("grok-{}", event.get("session_id").and_then(Value::as_str).unwrap_or(conversation))
+        } else {
+            format!("cursor-{conversation}")
+        };
+        let Some(key) = HookLeaseStore::key(&lease) else {
             return;
         };
         let store = HookLeaseStore::new(&self.socket_path);
         let folder = root.map(folder_name).unwrap_or_default();
         let title = if folder.is_empty() {
-            "Cursor".to_string()
+            HookAgent::Grok.display_name().to_string()
         } else {
-            format!("Cursor · {}", folder.chars().take(80).collect::<String>())
+            format!(
+                "{} · {}",
+                HookAgent::Grok.display_name(),
+                folder.chars().take(80).collect::<String>()
+            )
         };
         match name {
             "beforeSubmitPrompt" => self.ensure(&key, &store, &title, true),

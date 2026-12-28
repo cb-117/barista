@@ -5,6 +5,7 @@ import UserNotifications
 /// macOS calls these on a background queue, so nothing here is main-actor isolated (see the 0.0.6 crash).
 final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     @MainActor var onOpen: ((UsageTab?) -> Void)?
+    @MainActor var onOpenWeek: ((String) -> Void)?
     /// "Keep awake 1 more hour" on a session-ended notification.
     @MainActor var onKeepAwake: ((TimeInterval) -> Void)?
 
@@ -37,6 +38,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @u
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let open = response.notification.request.content.userInfo["open"] as? String
         let timer = response.notification.request.content.userInfo["timer"] as? String
+        let week = response.notification.request.content.userInfo["week"] as? String
         let action = response.actionIdentifier
         Task { @MainActor in
             switch action {
@@ -46,6 +48,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @u
             case UNNotificationDefaultActionIdentifier where open == "dashboard": self.openDashboard?()
             case Self.keepAwakeHour: self.onKeepAwake?(3600)
             case UNNotificationDismissActionIdentifier: break
+            case Self.openHistory where week != nil, UNNotificationDefaultActionIdentifier where open == "history" && week != nil: if let week { self.onOpenWeek?(week) }
             case Self.openHistory: self.onOpen?(.history)
             case Self.openUsage: self.onOpen?(.overview)
             default: self.onOpen?(open == "history" ? .history : open == "overview" ? .overview : nil)

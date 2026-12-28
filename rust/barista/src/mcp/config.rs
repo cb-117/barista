@@ -137,7 +137,12 @@ fn configured(agent: HookAgent, original: &str) -> Result<Option<String>> {
                 return Ok(None);
             };
             let cli = item["command"].as_str().ok_or_else(conflict)?;
-            if !managed_path(cli) || *item != entry(agent, cli) {
+            let mut item = item.clone();
+            // "Copy MCP setup" leaves out the type, which Claude Code takes as stdio.
+            if agent == HookAgent::Claude && item["type"].is_null() {
+                item["type"] = json!("stdio");
+            }
+            if !managed_path(cli) || item != entry(agent, cli) {
                 return Err(conflict());
             }
             Ok(Some(cli.to_owned()))
@@ -254,6 +259,16 @@ mod tests {
                 serde_json::from_str::<Value>(source).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn pasted_claude_setup_is_recognized() {
+        let pasted = json!({"mcpServers":{"barista":{"command":CLI,"args":["mcp"]}}}).to_string();
+        assert_eq!(configured(HookAgent::Claude, &pasted).unwrap().as_deref(), Some(CLI));
+        assert!(edit(HookAgent::Claude, &pasted, Some("/New/barista"))
+            .unwrap()
+            .contains("/New/barista"));
+        assert!(configured(HookAgent::Copilot, &pasted).is_err());
     }
 
     #[test]

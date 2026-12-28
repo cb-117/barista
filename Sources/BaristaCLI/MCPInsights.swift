@@ -50,7 +50,7 @@ extension MCPServer {
         }
         var result: MCPObject = ["generatedAt": report.generatedAt.ISO8601Format(), "freshForSeconds": 60]
         let plans = report.limits.flatMap { plan in
-            plan.windows.map { Advisor.Plan(agent: plan.agent.rawValue, label: $0.label, usedPercent: $0.usedPercent,
+            plan.windows.filter(\.isPlanWindow).map { Advisor.Plan(agent: plan.agent.rawValue, label: $0.label, usedPercent: $0.usedPercent,
                                             resetsAt: $0.resetsAt, limitAt: $0.limitAt) }
         }
         func totals(_ u: PeriodUsage) -> MCPObject {

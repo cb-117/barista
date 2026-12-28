@@ -31,6 +31,11 @@ func promptChecks() throws {
     precondition(prompts[0].agent == "codex" && prompts[0].project == "beta", "Codex prompt with its folder")
     precondition(prompts[1].agent == "claude" && prompts[1].project == "alpha", "Claude prompt with its folder")
     precondition(PromptLog.recent(days: 1, home: home, savedFolder: home, now: now.addingTimeInterval(86400 * 5)).isEmpty, "Older prompts are left out")
+    // Codex moves a conversation's log when you archive it.
+    let archive = home.appendingPathComponent(".codex/archived_sessions")
+    try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+    try FileManager.default.moveItem(at: codex.appendingPathComponent("rollout.jsonl"), to: archive.appendingPathComponent("rollout.jsonl"))
+    precondition(PromptLog.recent(days: 30, home: home, savedFolder: home, now: now).map(\.text) == prompts.map(\.text), "Archived conversations keep their prompts")
     for agent in HookAgent.allCases { precondition(!PromptLog.enabled(agent, folder: home), "Saving is off until you turn it on") }
     PromptLog.save(agent: .grok, text: "not saved", project: nil, folder: home, now: now)
     precondition(!FileManager.default.fileExists(atPath: home.appendingPathComponent("prompts.jsonl").path))

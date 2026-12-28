@@ -295,7 +295,6 @@ pub fn build(app: &Shared) -> Model {
     for (agent, status) in &state.agents {
         let name = agent.display_name();
         let (text, id) = match status {
-            _ if *agent == HookAgent::Cursor => (format!("{name}: no longer supported · Disconnect"), "disconnect"),
             AgentStatus::Connected => (format!("{name}: connected · Disconnect"), "disconnect"),
             AgentStatus::Moved => (format!("{name}: needs repair · Reconnect"), "connect"),
             AgentStatus::Disconnected => (format!("{name}: Connect"), "connect"),
@@ -308,6 +307,9 @@ pub fn build(app: &Shared) -> Model {
             enabled: !id.is_empty(),
         });
         signature.push(text);
+        if *status == AgentStatus::Moved {
+            settings.push(item(&format!("disconnect:{key}"), &format!("{name}: Disconnect")));
+        }
     }
     let extra = crate::desktop::settings(state);
     signature.push(format!("{extra:?}"));

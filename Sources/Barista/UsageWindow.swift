@@ -12,6 +12,7 @@ private struct Analysis: Sendable {
     let data: UsageSelection
     let comparison: UsageSelection?
     let year: [Date: UsageSummary]
+    let models: [String]
 }
 
 struct AnalyticsView: View {
@@ -46,7 +47,8 @@ struct AnalyticsView: View {
                 year.range = .custom
                 year.from = Calendar.current.date(byAdding: .weekOfYear, value: -52, to: report.generatedAt) ?? report.generatedAt
                 year.through = report.generatedAt
-                return Analysis(data: current, comparison: previous, year: index.select(year, now: report.generatedAt).days)
+                return Analysis(data: current, comparison: previous, year: index.select(year, now: report.generatedAt).days,
+                                models: index.models)
             }.value
             if !Task.isCancelled { analysis = value }
         }
@@ -63,9 +65,14 @@ struct AnalyticsView: View {
         else { measure = .tokens }
     }
 
+    // Privacy mode numbers projects and models by these lists, so a number means the same thing everywhere.
+    private var allTime: PeriodUsage? { runtime.usage?.periods.first { $0.period == .all } }
+    private var projectIDs: [String] { (allTime?.projects ?? []).map { $0.project ?? "" } }
+    private var modelIDs: [String] { analysis?.models ?? Set(allTime?.agents.flatMap { $0.models.map(\.model) } ?? []).sorted() }
+
     private var filters: some View {
         let period = runtime.usage?.periods.first { $0.period == .all }
-        let models = Set(period?.agents.flatMap { $0.models.map(\.model) } ?? []).sorted()
+        let models = modelIDs
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Picker("Range", selection: $navigation.query.range) {
@@ -103,8 +110,8 @@ struct AnalyticsView: View {
                 }
                 Picker("Project", selection: $navigation.query.project) {
                     Text("All projects").tag(nil as String?)
-                    ForEach(Array((period?.projects ?? []).enumerated()), id: \.element.id) { i, project in
-                        Text(privacy ? "Project \(i + 1)" : project.name).tag(Optional(project.project ?? ""))
+                    ForEach(period?.projects ?? []) { project in
+                        Text(privacy ? "Project \(number(project.project ?? "", in: projectIDs))" : project.name).tag(Optional(project.project ?? ""))
                     }
                 }
             }.labelsHidden()
@@ -125,7 +132,7 @@ struct AnalyticsView: View {
                 UsageExportActions(data: data, names: $named, privacy: privacy)
             }
         }
-        if data.projects.isEmpty {
+        if data.projects.isEmpty && totals.seconds == 0 {
             VStack(alignment: .leading, spacing: 8) {
                 Label("No activity in this selection", systemImage: "chart.bar").font(.headline)
                 Text("Try a wider date range, clear filters or check your agent connections.").foregroundStyle(.secondary)
@@ -159,7 +166,8 @@ struct AnalyticsView: View {
             Text(UsageExport.note).font(.caption).foregroundStyle(.secondary)
             if totals.unpriced > 0 { Text("\(totals.unpriced.formatted()) unpriced tokens").foregroundStyle(.orange) }
             if !data.measuresTime { Text("Elapsed time is unavailable by model.").font(.caption) }
-            let table = AnalyticsTable(data: data, navigation: navigation, privacy: privacy, measure: measure)
+            let table = AnalyticsTable(data: data, navigation: navigation, privacy: privacy, measure: measure,
+                                       projectIDs: projectIDs, modelIDs: modelIDs)
             if navigation.page == .models || navigation.page == .spend { table }
             ActivityChart(data: data, measure: measure, select: navigation.day)
             if navigation.page != .models && navigation.page != .spend { table }
@@ -171,6 +179,9 @@ struct AnalyticsView: View {
         }
     }
 }
+
+/// A project's or model's number in privacy mode.
+func number(_ id: String, in ids: [String]) -> Int { (ids.firstIndex(of: id) ?? ids.count) + 1 }
 
 private struct AnalyticsTable: View {
     struct Row: Identifiable {
@@ -191,6 +202,7 @@ private struct AnalyticsTable: View {
     @ObservedObject var navigation: MainNavigation
     let privacy: Bool
     let measure: ActivityMeasure
+    let projectIDs, modelIDs: [String]
     @State private var sort = [KeyPathComparator(\Row.tokens, order: .reverse)]
     @State private var selected: String?
 
@@ -201,15 +213,15 @@ private struct AnalyticsTable: View {
                 Row(id: String(day.timeIntervalSince1970), title: day.formatted(date: .abbreviated, time: .omitted), value: value, day: day)
             }
         case .projects:
-            return data.projects.keys.sorted().enumerated().map { i, id in
-                Row(id: id, title: privacy ? "Project \(i + 1)" : UsageSelection.projectLabel(id), value: data.projects[id]!)
+            return data.projects.keys.sorted().map { id in
+                Row(id: id, title: privacy ? "Project \(number(id, in: projectIDs))" : UsageSelection.projectLabel(id), value: data.projects[id]!)
             }
         case .usage:
             return data.agents.map { agent, value in Row(id: agent.rawValue, title: agent.displayName, value: value, agent: agent) }
         default:
-            return data.models.keys.sorted().enumerated().map { i, id in
+            return data.models.keys.sorted().map { id in
                 let model = ModelIdentity(id)
-                return Row(id: id, title: privacy ? "Model \(i + 1)" : model.title, value: data.models[id]!,
+                return Row(id: id, title: privacy ? "Model \(number(id, in: modelIDs))" : model.title, value: data.models[id]!,
                            vendor: privacy ? nil : model.vendor)
             }
         }
@@ -255,7 +267,7 @@ private struct AnalyticsTable: View {
                     TableColumn(title, value: \.sortName) { row in
                         rowLabel(row)
                     }.width(min: 130, ideal: 205)
-                    TableColumn(showTurns ? "Turns" : "Active", value: showTurns ? \.turns : \.seconds) { row in
+                    TableColumn(showTurns ? "Requests" : "Active", value: showTurns ? \.turns : \.seconds) { row in
                         Text(showTurns ? row.turns.formatted() : UsageReport.formatDuration(row.seconds)).monospacedDigit()
                     }.width(min: 60, ideal: 75)
                     TableColumn("Tokens", value: \.tokens) { row in Text(row.tokens.formatted()).monospacedDigit() }
@@ -313,7 +325,7 @@ private struct AnalyticsTable: View {
             }
             Divider()
             Text("\(row.tokens.formatted()) tokens")
-            Text("\(row.sessions.formatted()) sessions · \(row.value.turns) turns")
+            Text("\(row.sessions.formatted()) sessions · \(row.value.turns) requests")
             Text("Input \(row.value.input.formatted())")
             Text("Output \(row.value.output.formatted())")
             Text("Cache reads \(row.value.reads.formatted())")

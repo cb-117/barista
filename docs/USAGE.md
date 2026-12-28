@@ -520,7 +520,8 @@ day's sum over the `all` period's projects, today last) as a small chart; clicki
 
 ## Cursor hooks
 
-`barista hooks install --agent cursor` (and `barista setup` when `~/.cursor` exists) writes
+Cursor is now Grok Build. Its desktop app and `cursor-agent` still use these hooks, and usage records keep the
+`cursor` label. `barista hooks install --agent grok` (and `barista setup`) with a `~/.cursor` folder writes
 `~/.cursor/hooks.json` (`{"version": 1, "hooks": {event: [{"command": …, "timeout": 10}]}}`) for
 `beforeSubmitPrompt`, `postToolUse`, `afterAgentResponse`, `stop`, and `sessionEnd`. The command is
 `'…/barista' hook --agent cursor` on macOS and Linux and `& "C:/…/barista.exe" hook --agent cursor` on
@@ -533,6 +534,7 @@ Windows, where Cursor runs hooks through PowerShell.
 | `stop` | Record a stop; release the lease | `{}` |
 | `sessionEnd` | Release the lease | `{}` |
 
-Leases are keyed `cursor-<conversation_id>` and titled `Cursor · <first workspace root's folder>`.
+Leases are keyed `cursor-<conversation_id>` (`grok-<session>` when the `grok` CLI runs these hooks, the same
+lease as its own) and titled `Grok Build · <first workspace root's folder>`.
 Uninstalling removes only Barista's entries and deletes `hooks.json` if nothing but `"version"` remains
 (unless it's a symlink).

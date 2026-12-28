@@ -221,9 +221,10 @@ public enum UsagePricing {
         }
     }
 
-    /// A log's model ID cut at the first `[` or `@`.
+    /// A log's model ID cut at the first `[` or `@`; "unknown" when nothing is left.
     public static func normalized(_ model: String) -> String {
-        String(model.prefix { $0 != "[" && $0 != "@" })
+        let id = String(model.prefix { $0 != "[" && $0 != "@" })
+        return id.isEmpty ? "unknown" : id
     }
     /// The longest entry equal to the model or followed in it by "-".
     public static func price(for model: String) -> ModelPrice? {
@@ -683,7 +684,7 @@ public enum UsageStore {
             for (key, counts) in state.buckets {
                 let parts = key.split(separator: separator, omittingEmptySubsequences: false).map(String.init)
                 guard parts.count == 3, let hour = Double(parts[2]) else { continue }
-                rows.append((agent, parts[0], parts[1], Date(timeIntervalSince1970: hour), withFast(counts, key, state)))
+                rows.append((agent, UsagePricing.normalized(parts[0]), parts[1], Date(timeIntervalSince1970: hour), withFast(counts, key, state)))
             }
         }
         // Cursor turns: one per generation with a stop.
@@ -776,9 +777,9 @@ public enum UsageStore {
                     let parts = key.split(separator: separator, omittingEmptySubsequences: false).map(String.init)
                     guard parts.count == 3, let seconds = Double(parts[2]) else { continue }
                     let price = UsagePricing.price(for: parts[0]).map { listCost(withFast(counts, key, file), $0) / 1_000_000 }
-                    index.events.append(.init(agent: agent, project: project, model: parts[0], session: parts[1],
+                    index.events.append(.init(agent: agent, project: project, model: UsagePricing.normalized(parts[0]), session: parts[1],
                         date: Date(timeIntervalSince1970: seconds), tokens: counts.prefix(5).reduce(0, +),
-                        reads: counts[2], input: counts[0], cost: price, output: counts[1], writes: counts[3] + counts[4]))
+                        reads: counts[2], input: counts[0], cost: price, output: counts[1], writes: counts[3] + counts[4], turns: counts[5]))
                 }
             }
             var folders = [String: String]()
@@ -904,7 +905,7 @@ public enum UsageStore {
                 guard parts.count == 3, let seconds = Double(parts[2]) else { continue }
                 let hour = Date(timeIntervalSince1970: seconds)
                 guard inPeriod(hour) else { continue }
-                let model = parts[0], session = parts[1]
+                let model = UsagePricing.normalized(parts[0]), session = parts[1]
                 let counts = withFast(counts, bucketKey, state)
                 let modelKey = agent.rawValue + "\u{1f}" + model
                 entry.models[modelKey, default: Accumulator()].counts = zip(entry.models[modelKey, default: Accumulator()].counts, counts).map { $0 + $1 }
@@ -973,7 +974,7 @@ public enum UsageStore {
                 agents.append(AgentUsage(agent: agent, totals: total, models: []))
             }
             var models = entry.models.map { modelKey, accumulator -> (UsageAgent, UsageTotals) in
-                let parts = modelKey.split(separator: "\u{1f}", maxSplits: 1).map(String.init)
+                let parts = modelKey.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
                 let agent = UsageAgent(rawValue: parts[0]) ?? .claude
                 return (agent, totals(parts[1], accumulator, agent: agent))
             }
@@ -1049,7 +1050,7 @@ public enum UsageStore {
 
     private static func agentUnpriced(_ entry: ProjectAccumulator, agent: UsageAgent) -> Int {
         entry.models.filter { $0.key.hasPrefix(agent.rawValue + "\u{1f}") }.reduce(0) { sum, item in
-            let model = String(item.key.split(separator: "\u{1f}", maxSplits: 1)[1])
+            let model = String(item.key.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false)[1])
             return sum + (UsagePricing.price(for: model) == nil ? item.value.counts[0...4].reduce(0, +) : 0)
         }
     }
@@ -1058,7 +1059,7 @@ public enum UsageStore {
     private static func agentCost(_ entry: ProjectAccumulator, agent: UsageAgent) -> Double? {
         var cost = 0.0, priced = 0
         for (modelKey, accumulator) in entry.models where modelKey.hasPrefix(agent.rawValue + "\u{1f}") {
-            let model = String(modelKey.split(separator: "\u{1f}", maxSplits: 1)[1])
+            let model = String(modelKey.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false)[1])
             if let estimate = totals(model, accumulator, agent: agent).estimatedCost, UsagePricing.price(for: model) != nil {
                 cost += estimate
                 priced += accumulator.counts[0...4].reduce(0, +)

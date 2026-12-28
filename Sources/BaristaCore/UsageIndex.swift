@@ -67,6 +67,7 @@ public struct UsageSummary: Sendable, Equatable {
     public internal(set) var input = 0
     public internal(set) var output = 0
     public internal(set) var writes = 0
+    /// Requests for Claude and Codex, turns for Cursor.
     public internal(set) var turns = 0
     private var sessionIDs: Set<String> = []
     public var sessions: Int { sessionIDs.count }
@@ -122,6 +123,8 @@ public struct UsageIndex: Sendable, Equatable {
     }
     var events: [Event] = []
     var runs: [Run] = []
+    /// Every model with recorded activity, including turns still under way.
+    public var models: [String] { Set(events.map(\.model)).sorted() }
 
     public func select(_ query: UsageQuery, now: Date, calendar: Calendar = .current) -> UsageSelection {
         let (start, end) = query.dates(now: now, calendar: calendar)

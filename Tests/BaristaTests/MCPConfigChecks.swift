@@ -18,6 +18,13 @@ func mcpConfigChecks() throws {
     let claude = try JSONSerialization.jsonObject(with: Data(contentsOf: home.appendingPathComponent(".claude.json"))) as! [String: Any]
     precondition(claude["theme"] as? String == "dark" && (claude["mcpServers"] as? [String: Any])?["other"] != nil, "Other settings stay")
 
+    // The app's own "Copy MCP setup", pasted by hand: recognized, repaired and removed.
+    try Data(#"{"mcpServers":{"barista":{"command":"/Old/barista","args":["mcp"]}}}"#.utf8).write(to: home.appendingPathComponent(".claude.json"))
+    precondition(MCPConfig.status(.claude, cliPath: "/Old/barista", home: home) == .connected, "A pasted setup counts")
+    try MCPConfig.install(.claude, cliPath: cli, home: home)
+    precondition(MCPConfig.status(.claude, cliPath: cli, home: home) == .connected, "A pasted setup can be repaired")
+    try MCPConfig.uninstall(.claude, home: home)
+
     let bad = home.appendingPathComponent(".cursor/mcp.json")
     try FileManager.default.createDirectory(at: bad.deletingLastPathComponent(), withIntermediateDirectories: true)
     let invalid = Data(#"{"mcpServers":[]}"#.utf8)

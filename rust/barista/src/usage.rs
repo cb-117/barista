@@ -156,7 +156,10 @@ pub fn prices_checked() -> String {
 
 /// A model ID as reported: cut at the first `[` or `@` (`claude-haiku-5-5[1m]` → `claude-haiku-5-5`).
 pub fn model_name(raw: &str) -> String {
-    raw.split(['[', '@']).next().unwrap_or("").trim().to_string()
+    match raw.split(['[', '@']).next().unwrap_or("").trim() {
+        "" => "unknown".into(),
+        id => id.into(),
+    }
 }
 
 /// The longest price entry equal to the model or followed in it by `-`.
@@ -887,7 +890,7 @@ fn collect_in(directory: &Path) -> Snapshot {
             };
             entries.push(Entry {
                 agent: state.agent.clone(),
-                model: model.into(),
+                model: model_name(model),
                 session: session.into(),
                 hour,
                 counts: *counts,
@@ -919,8 +922,17 @@ fn collect_in(directory: &Path) -> Snapshot {
 
 // MARK: Plan limits
 
-/// Saves the limits Claude Code's status line reported. Never fails loudly.
+/// Saves the limits Claude Code's status line reported; a reply without any keeps the last ones. Never
+/// fails loudly.
 pub fn record_claude_limits(rate_limits: &Value) {
+    let limits = ClaudeLimits {
+        source: "Claude Code",
+        observed_at: now(),
+        rate_limits: rate_limits.clone(),
+    };
+    if claude_limits_rank(&limits) == 0 {
+        return;
+    }
     let directory = data_dir();
     if fs::create_dir_all(&directory).is_err() {
         return;
@@ -988,10 +1000,25 @@ pub fn newest_claude_limits(sources: impl IntoIterator<Item = Option<ClaudeLimit
     sources
         .into_iter()
         .flatten()
-        .fold(None, |best: Option<ClaudeLimits>, next| match best {
-            Some(best) if best.observed_at >= next.observed_at => Some(best),
+        // A newer reply with no plan limits, or only extra usage, doesn't hide an older one that has them.
+        .map(|limits| (claude_limits_rank(&limits), limits))
+        .filter(|(rank, _)| *rank > 0)
+        .fold(None, |best: Option<(u8, ClaudeLimits)>, next| match best {
+            Some(best) if (best.0, best.1.observed_at) >= (next.0, next.1.observed_at) => Some(best),
             _ => Some(next),
         })
+        .map(|(_, limits)| limits)
+}
+
+/// 2 with a plan window, 1 with only extra usage, 0 with nothing to show.
+fn claude_limits_rank(limits: &ClaudeLimits) -> u8 {
+    let shown = claude_limits_json(Some(limits), None, limits.observed_at);
+    let windows = shown["windows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    match windows {
+        [] => 0,
+        all if all.iter().any(|window| window["id"] != "extra_usage") => 2,
+        _ => 1,
+    }
 }
 
 /// The ChatGPT plan's limits observed most recently: your account's or Codex's logs' (your account
@@ -2218,12 +2245,12 @@ mod tests {
         let status = ClaudeLimits {
             source: "Claude Code",
             observed_at: 100.0,
-            rate_limits: json!({}),
+            rate_limits: json!({"five_hour": {"used_percentage": 1}}),
         };
         let app = ClaudeLimits {
             source: "Claude app",
             observed_at: 200.0,
-            rate_limits: json!({}),
+            rate_limits: json!({"five_hour": {"used_percentage": 1}}),
         };
         assert_eq!(
             newest_claude_limits([None, Some(status.clone()), Some(app.clone())])
@@ -2245,13 +2272,44 @@ mod tests {
         let account = ClaudeLimits {
             source: "Claude account",
             observed_at: 300.0,
-            rate_limits: json!({}),
+            rate_limits: json!({"limits": [{"kind": "session", "percent": 1}]}),
         };
+        let kept = Some(account);
         assert_eq!(
-            newest_claude_limits([Some(account), Some(status), Some(app)]).unwrap().source,
+            newest_claude_limits([kept.clone(), Some(status), Some(app)]).unwrap().source,
             "Claude account"
         );
         assert!(newest_claude_limits([None, None, None]).is_none());
+        // A newer reply without limits doesn't hide an older one that has them.
+        let empty = ClaudeLimits {
+            source: "Claude Code",
+            observed_at: 400.0,
+            rate_limits: json!({}),
+        };
+        assert_eq!(newest_claude_limits([kept.clone(), Some(empty)]).unwrap().source, "Claude account");
+        let extra = json!({"limits": [], "spend": {"enabled": true, "percent": 10}});
+        let extra = ClaudeLimits {
+            source: "Claude account",
+            observed_at: 500.0,
+            rate_limits: extra,
+        };
+        let status = ClaudeLimits {
+            source: "Claude Code",
+            ..kept.unwrap()
+        };
+        let status = ClaudeLimits {
+            rate_limits: json!({"five_hour": {"used_percentage": 1}}),
+            ..status
+        };
+        assert_eq!(
+            newest_claude_limits([Some(extra.clone()), Some(status)]).unwrap().source,
+            "Claude Code"
+        );
+        assert_eq!(
+            newest_claude_limits([Some(extra)]).unwrap().source,
+            "Claude account",
+            "extra usage alone still shows"
+        );
     }
 
     #[test]
