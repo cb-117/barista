@@ -207,35 +207,35 @@ pub fn is_ours(command: &str) -> bool {
 }
 
 /// True for a quoted or bare path to this CLI, as `command()` writes it.
-fn is_barista_executable(executable: &str) -> bool {
+fn barista_path(executable: &str) -> Option<String> {
     // PowerShell's call operator, as Cursor's Windows commands use, with a literal ('…') path
     // where an apostrophe is written as ''.
     let powershell = executable.starts_with("& ");
     let executable = executable.strip_prefix("& ").unwrap_or(executable);
     let path = if let Some(body) = executable.strip_prefix('\'').filter(|_| powershell) {
-        let Some(body) = body.strip_suffix('\'') else { return false };
+        let Some(body) = body.strip_suffix('\'') else { return None };
         if body.replace("''", "").contains('\'') {
-            return false;
+            return None;
         }
         body.replace("''", "'")
     } else if let Some(body) = executable.strip_prefix('\'') {
         // A single-quoted word where embedded quotes appear only as '\''.
-        let Some(body) = body.strip_suffix('\'') else { return false };
+        let Some(body) = body.strip_suffix('\'') else { return None };
         let parts: Vec<&str> = body.split("'\\''").collect();
         if parts.iter().any(|part| part.contains('\'')) {
-            return false;
+            return None;
         }
         parts.join("'")
     } else if let Some(body) = executable.strip_prefix('"') {
-        let Some(body) = body.strip_suffix('"') else { return false };
+        let Some(body) = body.strip_suffix('"') else { return None };
         if body.contains('"') {
-            return false;
+            return None;
         }
         body.to_string()
     } else {
         let safe = |c: char| c.is_ascii_alphanumeric() || "/._-+@".contains(c);
         if executable.is_empty() || !executable.chars().all(safe) {
-            return false;
+            return None;
         }
         executable.to_string()
     };
@@ -247,7 +247,12 @@ fn is_barista_executable(executable: &str) -> bool {
             && path.as_bytes()[1] == b':'
             && matches!(path.as_bytes()[2], b'/' | b'\\'));
     let bare = path == name;
-    (name == "barista" || name == "barista.exe") && (bare || absolute)
+    let ours = (name == "barista" || name == "barista.exe") && (bare || absolute);
+    ours.then_some(path)
+}
+
+fn is_barista_executable(executable: &str) -> bool {
+    barista_path(executable).is_some()
 }
 
 fn event_command(cli_path: &str, agent: HookAgent, event: &str) -> String {
@@ -371,12 +376,17 @@ pub fn installed_commands(agent: HookAgent, settings: Option<&Path>) -> Vec<Stri
     found
 }
 
-/// Whether the agent's own file has a Barista hook for this event.
+/// Whether the agent's own file has a Barista hook for this event that can still run.
 fn handles(event: &str, agent: HookAgent) -> bool {
     read(&agent.default_settings()).is_ok_and(|root| {
-        root.get("hooks")
-            .and_then(Value::as_object)
-            .is_some_and(|hooks| !our_entries(hooks, event).is_empty())
+        root.get("hooks").and_then(Value::as_object).is_some_and(|hooks| {
+            our_entries(hooks, event).iter().any(|(_, command)| {
+                command
+                    .strip_suffix(&format!(" {}", agent.hook_arguments()))
+                    .and_then(barista_path)
+                    .is_some_and(|path| Path::new(&path).components().count() == 1 || is_executable(Path::new(&path)))
+            })
+        })
     })
 }
 

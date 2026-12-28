@@ -154,8 +154,7 @@ public enum ClaudeLimits {
 
     static func current(now: Date) -> PlanLimits {
         let candidates = [ClaudeAccount.current(now: now), fromStatusLine(now: now), fromApp(now: now)].compactMap { $0 }
-            // Anything seen before you last signed in may be another account's.
-            .filter { !$0.windows.isEmpty && ($0.observedAt ?? .distantPast) >= ClaudeAccount.signedInAt }
+            .filter { !$0.windows.isEmpty }
         // A newer reply with no plan limits, or only extra usage, doesn't hide an older one that has them.
         let plans = candidates.filter { $0.windows.contains(where: \.isPlanWindow) }
         guard var newest = (plans.isEmpty ? candidates : plans).max(by: { ($0.observedAt ?? .distantPast) < ($1.observedAt ?? .distantPast) }) else {
@@ -204,7 +203,9 @@ public enum ClaudeLimits {
             return (t, u)
         }.max { $0.0 < $1.0 }
         // The app writes this file rarely; an old snapshot is likely from a past window, so it's ignored.
-        guard let (t, usage) = latest, now.timeIntervalSince1970 - t / 1000 <= 3600 else { return nil }
+        // One from before you last signed in may be another account's; signing in deletes the other sources.
+        guard let (t, usage) = latest, now.timeIntervalSince1970 - t / 1000 <= 3600,
+              t / 1000 > ClaudeAccount.signedInAt.timeIntervalSince1970 else { return nil }
         let windows = [("five_hour", "fh", 300), ("seven_day", "sd", 10080)].compactMap { id, key, minutes -> LimitWindow? in
             (usage[key] as? NSNumber).map { PlanLimits.window(id: id, minutes: minutes, usedPercent: $0.doubleValue, resetsAt: nil, now: now) }
         }
@@ -363,27 +364,31 @@ public enum ClaudeAccount {
         case .failure(.unreachable(let detail)): return .unreachable(detail)
         case .failure(.status(let status)): return .httpStatus(status)
         }
-        // A reply without plan limits keeps the last ones until they reset.
-        let now = Date()
-        if signIn == login, !windows(usage, now: now).contains(where: \.isPlanWindow),
-           let last = current(now: now), last.windows.contains(where: { $0.isPlanWindow && ($0.resetsAt ?? .distantPast) > now }) {
-            return .updated
-        }
+        let now = Date(), kept = cachedUsage(usage)
         do {
-            let object: [String: Any] = ["observedAt": UsageStore.formatDate(now), "usage": cachedUsage(usage)]
+            let object: [String: Any] = ["observedAt": UsageStore.formatDate(now), "usage": kept]
             let saved = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-            try FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
-            guard signIn == login else { return .unreachable("the login changed") }
-            try saved.write(to: resultFile, options: .atomic)
-            // Signed in during the write: take it back, and the next request asks with the new login.
-            guard signIn == login else {
-                try? FileManager.default.removeItem(at: resultFile)
-                return .unreachable("the login changed")
+            return try withFileLock {
+                guard signIn == login else { return .unreachable("the login changed") }
+                // A reply without plan limits keeps the last ones until they reset.
+                if !windows(kept, now: now).contains(where: \.isPlanWindow), let last = current(now: now),
+                   last.windows.contains(where: { $0.isPlanWindow && ($0.resetsAt ?? .distantPast) > now }) { return .updated }
+                try saved.write(to: resultFile, options: .atomic)
+                return .updated
             }
         } catch {
             return .unreachable("couldn\u{2019}t save the result")
         }
-        return .updated
+    }
+
+    /// The app and `barista limits refresh` take turns, so a sign-in never lands in the middle of a save.
+    private static func withFileLock<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
+        let fd = open(signInFile.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw CoffeeError.message("Cannot lock the saved limits.") }
+        defer { flock(fd, LOCK_UN); close(fd) }
+        flock(fd, LOCK_EX)
+        return try body()
     }
 
     private static func request(_ token: String) async -> Result<[String: Any], AccountRequest.Failure> {
@@ -399,11 +404,11 @@ public enum ClaudeAccount {
     /// limits, and drop the reply to any request still under way.
     public static func loginChanged() {
         cache.change()
-        // Written first: the app and `barista limits refresh` both check it around saving a result.
-        try? FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
-        try? Data("\(Int(Date().timeIntervalSince1970)) \(UUID().uuidString)".utf8).write(to: signInFile, options: .atomic)
-        try? FileManager.default.removeItem(at: resultFile)
-        ClaudeLimits.forgetStatusLine()
+        try? withFileLock {
+            try? Data("\(Date().timeIntervalSince1970) \(UUID().uuidString)".utf8).write(to: signInFile, options: .atomic)
+            try? FileManager.default.removeItem(at: resultFile)
+            ClaudeLimits.forgetStatusLine()
+        }
     }
     /// When you last signed in through Barista, and a random ID that marks that sign-in.
     private static var signInFile: URL { UsageLocations.dataDirectory.appendingPathComponent("claude-sign-in") }

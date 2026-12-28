@@ -834,13 +834,18 @@ final class AppRuntime: ObservableObject {
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "limit-\(UUID().uuidString)", content: content, trigger: nil))
         }
     }
+    /// yyyy-MM-dd, whichever calendar the Mac uses.
+    static func gregorianDay(_ date: Date) -> String {
+        let day = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0)
+    }
     private func postWeeklySummary(_ summary: WeeklySummary, key: String) {
         guard !muted else { return }
         defaults.set(key, forKey: "weeklySummarySent")
         let content = UNMutableNotificationContent()
         content.title = "Your week in Barista"
         content.body = privacyMode ? "Your private weekly summary is ready in Barista." : summary.text
-        content.userInfo = ["open": "history", "week": key]
+        content.userInfo = ["open": "history", "week": Self.gregorianDay(summary.weekStart)]
         content.categoryIdentifier = NotificationDelegate.weeklyCategory
         content.threadIdentifier = "weekly"
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "weekly-summary", content: content, trigger: nil))

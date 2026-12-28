@@ -346,6 +346,11 @@ with tempfile.TemporaryDirectory(prefix='caf-', dir='/tmp') as temporary:
             assert len((grok_data / 'prompts.jsonl').read_text().splitlines()) == 1, 'the prompt is saved once'
             both('cursor', 'stop')
             assert not grok_sessions(), 'the desktop hook ends the shared lease'
+            # A CLI hook left behind by a deleted copy can't save the prompt, so the desktop hook does.
+            native.write_text(native.read_text().replace(str(cli.resolve()), '/Invented/barista'))
+            assert '/Invented/barista' in native.read_text(), native.read_text()
+            both('cursor', 'beforeSubmitPrompt'); both('cursor', 'stop')
+            assert len((grok_data / 'prompts.jsonl').read_text().splitlines()) == 2 and not grok_sessions()
             print('PASS Grok Build with incomplete CLI hooks: one lease, one saved prompt, released on stop', flush=True)
 
         # barista setup connects every agent found for this user, then confirms Barista is running.

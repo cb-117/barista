@@ -415,7 +415,7 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
     assert report(home, data)['limits'][0]['source'] == 'Claude account', 'an empty reply keeps the usable limits'
     # Nor does the account's own reply, while the last limits are still open.
     before = (data / 'claude-account-limits.json').read_text()
-    for nothing in ({'limits': []}, {'limits': [], 'spend': {'enabled': True, 'percent': 10}}):
+    for nothing in ({'limits': []}, {'limits': [{'kind': 'session', 'percent': True}]}, {'limits': [], 'spend': {'enabled': True, 'percent': 10}}):
         served.update(status=200, body=json.dumps(nothing).encode())
         run(home, data, 'limits', 'refresh', extra=account_env)
         assert (data / 'claude-account-limits.json').read_text() == before, 'a reply without plan limits keeps them'
@@ -436,8 +436,14 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
         dropped = run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
         assert 'login changed' in dropped.stdout + dropped.stderr, dropped
         assert (data / 'claude-account-limits.json').read_text() == before
-        marker.write_text(f'{int(time.time()) + 60} later')
-        assert not report(home, data)['limits'][0]['available'], 'limits seen before signing in may be another account\'s'
+        # A Claude app reading from just before signing in may be another account's, even in the same second.
+        switched = temporary / 'switched-data'
+        (switched / 'claude-app').mkdir(parents=True)
+        at = int(time.time()) - 5
+        (switched / 'claude-app' / 'plan-usage-history.json').write_text(json.dumps({'samples': [{'t': at * 1000 + 400, 'u': {'fh': 82}}]}))
+        for moment, shown in ((at + 0.3, True), (at + 0.462, False)):
+            (switched / 'claude-sign-in').write_text(f'{moment} invented')
+            assert report(home, switched)['limits'][0]['available'] is shown, (moment, shown)
         marker.unlink()
         served['count'] = 2
     served['status'] = 302

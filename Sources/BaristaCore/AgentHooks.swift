@@ -135,22 +135,23 @@ public enum AgentHooks {
         return isBarista(String(command.dropLast(suffix.count)))
     }
     /// The executable word of a command Barista generated: a quoted or plain path to `barista`.
-    static func isBarista(_ executable: String) -> Bool {
+    static func baristaPath(_ executable: String) -> String? {
         let path: String
         if executable.hasPrefix("'") {
             // A single-quoted word where embedded quotes appear only as '\''.
-            guard executable.count >= 2, executable.hasSuffix("'") else { return false }
+            guard executable.count >= 2, executable.hasSuffix("'") else { return nil }
             let body = String(executable.dropFirst().dropLast())
             let parts = body.components(separatedBy: "'\\''")
-            guard !parts.contains(where: { $0.contains("'") }) else { return false }
+            guard !parts.contains(where: { $0.contains("'") }) else { return nil }
             path = parts.joined(separator: "'")
         } else {
             let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/._-+@"))
-            guard !executable.isEmpty, executable.unicodeScalars.allSatisfy({ safe.contains($0) && $0.isASCII }) else { return false }
+            guard !executable.isEmpty, executable.unicodeScalars.allSatisfy({ safe.contains($0) && $0.isASCII }) else { return nil }
             path = executable
         }
-        return path == "barista" || (path.hasPrefix("/") && path.hasSuffix("/barista"))
+        return path == "barista" || (path.hasPrefix("/") && path.hasSuffix("/barista")) ? path : nil
     }
+    static func isBarista(_ executable: String) -> Bool { baristaPath(executable) != nil }
 
     public enum Connection: Sendable { case connected, incomplete, disconnected }
 
@@ -187,10 +188,13 @@ public enum AgentHooks {
         return found
     }
 
-    /// Whether the agent's own file has a Barista hook for this event.
+    /// Whether the agent's own file has a Barista hook for this event that can still run.
     public static func handles(_ event: String, agent: HookAgent) -> Bool {
         guard let root = try? read(agent.defaultSettingsURL), let hooks = root["hooks"] as? [String: Any] else { return false }
-        return !ourEntries(hooks, event: event).isEmpty
+        return ourEntries(hooks, event: event).contains { _, command in
+            guard let path = baristaPath(String(command.dropLast(agent.hookArguments.count + 1))) else { return false }
+            return path == "barista" || FileManager.default.isExecutableFile(atPath: path)
+        }
     }
 
     /// True when every event Barista needs runs exactly this CLI, with tool events matching all tools.
