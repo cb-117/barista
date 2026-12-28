@@ -111,21 +111,14 @@ impl App {
 
     pub fn refresh_agents(&mut self) {
         let cli = cli_path().to_string_lossy().into_owned();
-        // Cursor is listed only while an older connection remains, so it can be removed.
-        self.agents = HookAgent::ALL
+        self.agents = HookAgent::SUPPORTED
             .into_iter()
-            .filter(|agent| HookAgent::SUPPORTED.contains(agent) || !hooks::installed_commands(*agent, None).is_empty())
             .map(|agent| {
-                let status = if !hooks::installed_commands(agent, None).is_empty() {
-                    if hooks::is_fully_installed(&cli, agent, None) {
-                        AgentStatus::Connected
-                    } else {
-                        AgentStatus::Moved
-                    }
-                } else if agent.is_installed() {
-                    AgentStatus::Disconnected
-                } else {
-                    AgentStatus::NotFound
+                let status = match hooks::connection(&cli, agent) {
+                    hooks::Connection::Connected => AgentStatus::Connected,
+                    hooks::Connection::Incomplete => AgentStatus::Moved,
+                    hooks::Connection::Disconnected if agent.is_installed() => AgentStatus::Disconnected,
+                    hooks::Connection::Disconnected => AgentStatus::NotFound,
                 };
                 (agent, status)
             })
@@ -138,13 +131,13 @@ impl App {
             // Claude Code shares its plan limits only with its status line, so it comes along.
             agent
                 .require_support()
-                .and_then(|()| hooks::install(&cli, agent, None))
+                .and_then(|()| hooks::connect(&cli, agent))
                 .and_then(|()| match agent {
                     HookAgent::Claude => hooks::statusline_install(&cli, None),
                     _ => Ok(()),
                 })
         } else {
-            hooks::uninstall(agent, None).and_then(|()| match agent {
+            hooks::disconnect(agent).and_then(|()| match agent {
                 HookAgent::Claude => hooks::statusline_uninstall(None),
                 _ => Ok(()),
             })

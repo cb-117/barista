@@ -100,8 +100,34 @@ impl HookAgent {
             }
         }
     }
-    /// The agent has been used by this account (its config folder exists).
+    /// The hook files to manage for this agent. Grok Build is two programs: the `grok` CLI reads
+    /// ~/.grok/hooks, while its desktop app and the older `agent` CLI (both formerly Cursor) still read
+    /// ~/.cursor/hooks.json. Connecting it covers whichever this account uses.
+    pub fn surfaces(self) -> Vec<HookAgent> {
+        if self != Self::Grok {
+            return vec![self];
+        }
+        let used: Vec<_> = [Self::Grok, Self::Cursor].into_iter().filter(|a| a.is_used()).collect();
+        if used.is_empty() {
+            vec![Self::Grok]
+        } else {
+            used
+        }
+    }
+    /// The agent has been used by this account (a config folder exists), or, for Grok Build, its command is installed.
     pub fn is_installed(self) -> bool {
+        self.surfaces().into_iter().any(Self::is_used)
+    }
+    /// Grok Build's two commands can be installed before their folders exist.
+    fn is_used(self) -> bool {
+        self.has_config_folder()
+            || match self {
+                Self::Grok => on_path("grok"),
+                Self::Cursor => on_path("cursor-agent"),
+                _ => false,
+            }
+    }
+    fn has_config_folder(self) -> bool {
         let levels = if matches!(self, Self::Copilot | Self::Grok) { 2 } else { 1 };
         self.default_settings().ancestors().nth(levels).is_some_and(Path::is_dir)
     }
@@ -262,6 +288,69 @@ fn our_hooks(group: &Value) -> Vec<&Value> {
     let flat = std::slice::from_ref(group);
     let entries = group.get("hooks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(flat);
     entries.iter().filter(|hook| is_ours(hook_command(hook).unwrap_or(""))).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connection {
+    Connected,
+    Incomplete,
+    Disconnected,
+}
+
+/// How the agent's own hook files stand, across every surface it has.
+pub fn connection(cli_path: &str, agent: HookAgent) -> Connection {
+    let surfaces = agent.surfaces();
+    if surfaces.iter().all(|surface| is_fully_installed(cli_path, *surface, None)) {
+        Connection::Connected
+    } else if surfaces.iter().all(|surface| installed_commands(*surface, None).is_empty()) {
+        Connection::Disconnected
+    } else {
+        Connection::Incomplete
+    }
+}
+
+pub fn connect(cli_path: &str, agent: HookAgent) -> Result<()> {
+    each(&agent.surfaces(), |surface| install(cli_path, surface, None))
+}
+
+/// Covers both Grok Build files, even when its folder looks unused.
+pub fn disconnect(agent: HookAgent) -> Result<()> {
+    let surfaces = if agent == HookAgent::Grok {
+        vec![HookAgent::Grok, HookAgent::Cursor]
+    } else {
+        vec![agent]
+    };
+    each(&surfaces, |surface| uninstall(surface, None))
+}
+
+/// One unreadable file doesn't stop the other; the first failure is reported afterwards.
+fn each(surfaces: &[HookAgent], body: impl Fn(HookAgent) -> Result<()>) -> Result<()> {
+    let results: Vec<_> = surfaces.iter().map(|surface| body(*surface)).collect();
+    results.into_iter().collect()
+}
+
+/// Whether a command is installed: on PATH or in one of the usual folders an app's PATH leaves out.
+fn on_path(name: &str) -> bool {
+    let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    folders.extend(dirs::home_dir().map(|home| home.join(".local").join("bin")));
+    folders.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    let extensions: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
+    folders
+        .iter()
+        .filter(|folder| folder.is_absolute())
+        .any(|folder| extensions.iter().any(|ext| is_executable(&folder.join(format!("{name}{ext}")))))
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
 }
 
 /// Commands Barista has installed, or an empty list when not connected.
@@ -798,6 +887,16 @@ fn folder_name(path: &str) -> String {
         .to_string()
 }
 
+/// Whether the grok CLI ran this hook for its own session.
+fn is_grok_session(event: Option<&Value>) -> bool {
+    match std::env::var("GROK_SESSION_ID").ok().filter(|id| !id.is_empty()) {
+        Some(id) => ["session_id", "conversation_id"]
+            .iter()
+            .any(|key| event.and_then(|e| e[*key].as_str()) == Some(id.as_str())),
+        None => std::env::var_os("GROK_HOOK_EVENT").is_some_and(|hook| !hook.is_empty()),
+    }
+}
+
 impl AgentHook {
     pub fn run(&self) {
         // Read everything: a large tool input or output cut short would fail to parse and skip the renewal.
@@ -805,33 +904,39 @@ impl AgentHook {
         let _ = std::io::stdin().read_to_end(&mut input);
         let event: Option<Value> = serde_json::from_slice(&input).ok();
         // Grok invokes Claude hooks too. A nested Claude process can inherit Grok's environment.
-        if self.agent == HookAgent::Claude {
-            let duplicate = match std::env::var("GROK_SESSION_ID").ok().filter(|id| !id.is_empty()) {
-                Some(id) => event.as_ref().and_then(|e| e["session_id"].as_str()) == Some(id.as_str()),
-                None => std::env::var_os("GROK_HOOK_EVENT").is_some_and(|hook| !hook.is_empty()),
-            };
-            if duplicate {
-                return;
-            }
+        if self.agent == HookAgent::Claude && is_grok_session(event.as_ref()) {
+            return;
         }
+        // The grok CLI can run ~/.cursor hooks as well as its own; its own handles the session, if it's complete.
+        let duplicate = self.agent == HookAgent::Cursor
+            && is_grok_session(event.as_ref())
+            && is_fully_installed(&crate::connection::current_executable().to_string_lossy(), HookAgent::Grok, None);
         let name = if self.agent == HookAgent::Copilot {
             self.event_name.as_deref()
         } else {
             event.as_ref().and_then(|e| e["hook_event_name"].as_str())
         };
         if let (Some(event), Some(name)) = (&event, name) {
-            if self.agent != HookAgent::Cursor && name == self.agent.events()[0] {
+            if !duplicate && name == self.agent.events()[0] {
                 if let Some(text) = event["prompt"].as_str() {
                     let folder = event["workspace_roots"][0]
                         .as_str()
                         .or_else(|| event["cwd"].as_str())
                         .map(folder_name);
-                    crate::mcp::insights::prompts::save(self.agent, text, folder);
+                    // Grok Build's desktop app uses the Cursor hooks.
+                    let agent = if self.agent == HookAgent::Cursor {
+                        HookAgent::Grok
+                    } else {
+                        self.agent
+                    };
+                    crate::mcp::insights::prompts::save(agent, text, folder);
                 }
             }
         }
         if self.agent == HookAgent::Cursor {
-            self.handle_cursor(event.as_ref(), name);
+            if !duplicate {
+                self.handle_cursor(event.as_ref(), name);
+            }
             // Cursor reads JSON from every hook; a prompt hook must say whether to continue.
             if name == Some("beforeSubmitPrompt") {
                 println!("{{\"continue\":true}}");
@@ -881,9 +986,13 @@ impl AgentHook {
         let store = HookLeaseStore::new(&self.socket_path);
         let folder = root.map(folder_name).unwrap_or_default();
         let title = if folder.is_empty() {
-            "Cursor".to_string()
+            HookAgent::Grok.display_name().to_string()
         } else {
-            format!("Cursor · {}", folder.chars().take(80).collect::<String>())
+            format!(
+                "{} · {}",
+                HookAgent::Grok.display_name(),
+                folder.chars().take(80).collect::<String>()
+            )
         };
         match name {
             "beforeSubmitPrompt" => self.ensure(&key, &store, &title, true),

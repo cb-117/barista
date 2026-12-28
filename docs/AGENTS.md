@@ -66,7 +66,7 @@ The Claude desktop app (Cowork, and anything else it runs) and the ChatGPT deskt
 
 ## Older connections
 
-Cursor is retired. `barista setup`, `hooks install` and `mcp install` refuse `--agent cursor` and point to Grok Build. Hooks connected by an earlier version keep working until removed. Older usage records retain their original labels. To remove a previously installed hook, run `barista hooks uninstall --agent cursor`. Remove an old MCP registration with `barista mcp uninstall --agent cursor`.
+Cursor is now Grok Build. `barista setup`, `hooks install` and `mcp install` refuse `--agent cursor` and point to `--agent grok`, which covers the desktop app’s `~/.cursor/hooks.json`. Hooks connected by an earlier version keep working. Older usage records retain their original labels. To remove a previously installed hook, run `barista hooks uninstall --agent cursor`. Remove an old MCP registration with `barista mcp uninstall --agent cursor`.
 
 ## Usage
 
@@ -74,7 +74,7 @@ Cursor is retired. `barista setup`, `hooks install` and `mcp install` refuse `--
 
 ## Copilot CLI and Grok Build
 
-Use `barista hooks install --agent copilot` or `barista hooks install --agent grok` to register a user hook. The CLI writes `hooks/barista.json` under the agent’s configuration directory. Restart the agent. Check the registration with `barista hooks status --agent copilot`. Replace `install` with `uninstall` to disconnect. For Copilot, each event carries a session ID and the command names the event. Prompt submission acquires a hold, tool calls renew it and agent stop or session end releases it.
+Use `barista hooks install --agent copilot` or `barista hooks install --agent grok` to register a user hook. The CLI writes `hooks/barista.json` under the agent’s configuration directory. For Grok Build it writes `~/.grok/hooks/barista.json` for the `grok` CLI, `~/.cursor/hooks.json` for the desktop app and `cursor-agent`, or both, depending on which folders or commands exist. If both report the same `grok` session, Barista counts it once. Restart the agent. Check the registration with `barista hooks status --agent copilot`. Replace `install` with `uninstall` to disconnect. For Copilot, each event carries a session ID and the command names the event. Prompt submission acquires a hold, tool calls renew it and agent stop or session end releases it.
 
 Claude Code, Codex, Copilot CLI and Grok Build hooks can save user submissions in `prompts.jsonl`. Saving is off by default. Preferences in `prompt-settings.json` use the keys `claude`, `codex`, `copilot` and `grok`, and only `true` saves new copies. Malformed settings save nothing. Saved copies remain until cleared. Claude Code’s and Codex’s own logs can be browsed either way.
 

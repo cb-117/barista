@@ -113,20 +113,25 @@ fn collect(args: &Value, cap: usize) -> Vec<Value> {
     let search = args["search"].as_str().unwrap_or_default().to_lowercase();
     let mut results = vec![];
     let hash = std::collections::hash_map::RandomState::new();
-    for (agent, root) in [("saved", ""), ("claude", ".claude/projects"), ("codex", ".codex/sessions")] {
+    for agent in ["saved", "claude", "codex"] {
         let mut paths = vec![];
         if agent == "saved" {
             paths.push(usage::data_dir().join("prompts.jsonl"));
         } else {
-            let (key, subdir) = if agent == "claude" {
-                ("CLAUDE_CONFIG_DIR", "projects")
+            // Codex moves a conversation's log when you archive it.
+            let (key, folder, subdirs): (_, _, &[&str]) = if agent == "claude" {
+                ("CLAUDE_CONFIG_DIR", ".claude", &["projects"])
             } else {
-                ("CODEX_HOME", "sessions")
+                ("CODEX_HOME", ".codex", &["sessions", "archived_sessions"])
             };
-            if let Some(dir) = std::env::var_os(key).filter(|d| !d.is_empty()) {
-                logs(&PathBuf::from(dir).join(subdir), &mut paths, since, 0);
-            } else if let Some(home) = dirs::home_dir() {
-                logs(&home.join(root), &mut paths, since, 0);
+            let base = std::env::var_os(key)
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| dirs::home_dir().map(|home| home.join(folder)));
+            for subdir in subdirs {
+                if let Some(base) = &base {
+                    logs(&base.join(subdir), &mut paths, since, 0);
+                }
             }
         }
         for path in paths {

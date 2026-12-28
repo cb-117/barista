@@ -47,7 +47,7 @@ struct DashboardView: View {
                         let compact = small.contains(item.id)
                         VStack(alignment: .leading, spacing: compact ? 7 : 11) {
                             Button {
-                                if [.metrics, .activity, .projects].contains(item) { navigation.query = UsageQuery(range: .today) }
+                                if [.metrics, .activity, .projects].contains(item) { navigation.drillIn(.today) }
                                 navigation.page = item.page
                             } label: {
                                 HStack {
@@ -164,7 +164,7 @@ struct DashboardView: View {
                     ForEach(ActivityMeasure.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 230)
                 ActivityChart(data: today, measure: measure, height: compact ? 82 : 156) { date in
-                    navigation.query = UsageQuery(range: .today)
+                    navigation.drillIn(.today)
                     navigation.day(date)
                 }
             }
@@ -180,14 +180,15 @@ struct DashboardView: View {
         case .projects:
             let recent = runtime.usage?.periods.first { $0.period == .today }?.projects ?? []
             if recent.isEmpty { Text("No project activity today").foregroundStyle(.secondary) }
-            ForEach(Array(recent.prefix(compact ? 2 : 5).enumerated()), id: \.element.id) { index, project in
+            let ids = (runtime.usage?.periods.first { $0.period == .all }?.projects ?? []).map { $0.project ?? "" }
+            ForEach(recent.prefix(compact ? 2 : 5)) { project in
                 Button {
-                    navigation.query = UsageQuery(range: .today)
+                    navigation.drillIn(.today)
                     navigation.query.project = project.project ?? ""
                     navigation.page = .projects
                 } label: {
                     HStack {
-                        Text(privacy ? "Project \(index + 1)" : project.name).lineLimit(1)
+                        Text(privacy ? "Project \(number(project.project ?? "", in: ids))" : project.name).lineLimit(1)
                         Spacer()
                         Text(UsageReport.formatDuration(project.totals.activeSeconds))
                         Text(UsageReport.formatCost(project.totals.estimatedCost)).frame(width: 84, alignment: .trailing)
@@ -204,7 +205,7 @@ struct DashboardView: View {
 
     private func advisor(_ compact: Bool) -> some View {
         let plans = limits.flatMap { plan in
-            plan.windows.map { Advisor.Plan(agent: plan.name, label: $0.label, usedPercent: $0.usedPercent, resetsAt: $0.resetsAt, limitAt: $0.limitAt) }
+            plan.windows.filter(\.isPlanWindow).map { Advisor.Plan(agent: plan.name, label: $0.label, usedPercent: $0.usedPercent, resetsAt: $0.resetsAt, limitAt: $0.limitAt) }
         }
         let advice = Advisor.preflight(requestedAgents: requested, minutes: Double(minutes), metrics: runtime.metrics, plans: plans,
             metricsAge: runtime.metricsHistory.last.map { Date().timeIntervalSince($0.date) } ?? 0,

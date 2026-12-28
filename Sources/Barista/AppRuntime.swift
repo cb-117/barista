@@ -8,6 +8,13 @@ import WidgetKit
 
 enum AgentStatus { case notFound, disconnected, connected, moved }
 
+/// Whether an agent's saved login works, from Barista's last request for its plan limits.
+enum AccountStatus: Equatable {
+    case checking, signedIn, signedOut, expired, needsPermission
+    /// Signed in, but the last request failed for another reason.
+    case failed(String)
+}
+
 /// Pages in System Settings that Barista can open for you.
 enum SystemSettingsPane {
     case loginItems, notifications, privacySecurity
@@ -113,12 +120,14 @@ final class AppRuntime: ObservableObject {
     var onShowSettings: (() -> Void)?
     var onShowDashboard: (() -> Void)?
     var onShowUsage: ((UsageTab?) -> Void)?
+    /// The weekly summary's notification opens the week it reported.
+    var onShowWeek: ((Date) -> Void)?
     /// "Claude 24% · ChatGPT 6%": each plan's most-used current window, for the panel.
     var limitsSummary: String? {
         let parts = (usage?.limits ?? []).compactMap { plan -> String? in
             // Claude's session window is what the Claude app leads with; otherwise the most-used window.
-            let session = plan.agent == .claude ? plan.windows.first { $0.id == "session" } : nil
-            guard plan.available, let top = session ?? plan.windows.max(by: { $0.usedPercent < $1.usedPercent }) else { return nil }
+            let session = plan.agent == .claude ? plan.windows.first { $0.id == "five_hour" } : nil
+            guard plan.available, let top = session ?? plan.windows.filter(\.isPlanWindow).max(by: { $0.usedPercent < $1.usedPercent }) else { return nil }
             let name = plan.agent == .claude ? "Claude" : plan.agent == .codex ? "ChatGPT" : plan.name
             return "\(name) \(Int(top.usedPercent.rounded()))%"
         }
@@ -166,6 +175,15 @@ final class AppRuntime: ObservableObject {
         }
     }
     private var isFetchingCodexLimits = false
+    /// Explicit requests made during a fetch: ask again afterwards, as the login may have changed.
+    private var claudeFetchPending = false
+    private var codexFetchPending = false
+    private var usageRefreshPending = false
+    @Published private(set) var claudeAccount = UserDefaults.standard.bool(forKey: "claudeKeychainDenied") ? AccountStatus.needsPermission : .checking
+    @Published private(set) var codexAccount = AccountStatus.checking
+    /// Signing in continues while you use other pages.
+    @Published private(set) var claudeSigningIn = false
+    @Published private(set) var claudeSignInMessage: String?
     private var lastCodexAttempt: Date?
     /// Once a day, tell baristatime.app that a copy is running, to count active users. No ID is sent
     /// (docs/ACTIVE-USERS.md).
@@ -193,7 +211,7 @@ final class AppRuntime: ObservableObject {
         }
     }
     /// Background reads can't show the Keychain prompt; the Usage window offers "Allow access" instead.
-    @Published private(set) var claudeNeedsPermission = false
+    @Published private(set) var claudeNeedsPermission = UserDefaults.standard.bool(forKey: "claudeKeychainDenied")
     /// You denied or cancelled the Keychain prompt: no more background attempts until you allow access
     /// or turn the setting off and on.
     @Published private(set) var claudeKeychainDenied: Bool = UserDefaults.standard.bool(forKey: "claudeKeychainDenied") {
@@ -359,6 +377,7 @@ final class AppRuntime: ObservableObject {
     }
 
     func start() {
+        notificationDelegate.onOpenWeek = { [weak self] in self?.onShowWeek?($0) }
         notificationDelegate.onOpen = { [weak self] tab in
             if let tab { self?.onShowUsage?(tab) } else { self?.onShowPanel?() }
         }
@@ -579,7 +598,11 @@ final class AppRuntime: ObservableObject {
     /// time. Background fetches (launch and the timer) are at least 5 minutes apart and never show the
     /// Keychain prompt; `interactive` fetches come from an explicit choice (Allow access, turning it on).
     func fetchClaudeAccountLimits(interactive: Bool = false) {
-        guard claudeAccountLimits, !isFetchingClaudeLimits else { return }
+        guard claudeAccountLimits else { return }
+        guard !isFetchingClaudeLimits else {
+            if interactive { claudeFetchPending = true }
+            return
+        }
         if !interactive {
             guard !claudeKeychainDenied else { return }
             if let last = lastClaudeAttempt, Date().timeIntervalSince(last) < 295 { return }
@@ -591,18 +614,27 @@ final class AppRuntime: ObservableObject {
             await MainActor.run {
                 self.isFetchingClaudeLimits = false
                 // Turned off while asking: what was just saved is forgotten too.
-                guard self.claudeAccountLimits else { return ClaudeAccount.forget() }
-                switch outcome {
-                case .updated:
-                    self.claudeNeedsPermission = false
-                    self.claudeKeychainDenied = false
-                    self.refreshUsage(force: true)
-                case .needsPermission: self.claudeNeedsPermission = true
-                case .denied:
-                    self.claudeKeychainDenied = true
-                    self.claudeNeedsPermission = true
-                default: break
+                guard self.claudeAccountLimits else {
+                    self.claudeFetchPending = false
+                    return ClaudeAccount.forget()
                 }
+                // You just turned down the prompt: a request made meanwhile mustn't show it again.
+                if outcome == .denied { self.claudeFetchPending = false }
+                if self.claudeFetchPending {
+                    self.claudeFetchPending = false
+                    return self.fetchClaudeAccountLimits(interactive: true)
+                }
+                self.claudeAccount = switch outcome {
+                case .updated: .signedIn
+                case .noLogin: .signedOut
+                case .loginExpired, .httpStatus(401): .expired
+                case .needsPermission, .denied: .needsPermission
+                case .unreachable, .httpStatus: .failed(outcome.message)
+                }
+                // Any other outcome means the login could be read, whatever Anthropic answered.
+                self.claudeNeedsPermission = outcome == .needsPermission || outcome == .denied
+                if outcome != .needsPermission { self.claudeKeychainDenied = outcome == .denied }
+                if outcome == .updated { self.refreshUsage(force: true) }
             }
         }
     }
@@ -610,7 +642,11 @@ final class AppRuntime: ObservableObject {
     /// a time, and background fetches (launch and the timer) are at least 5 minutes apart. Codex's login is
     /// a file, so there is nothing to ask permission for; without one, nothing is sent.
     func fetchCodexAccountLimits(force: Bool = false) {
-        guard codexAccountLimits, !isFetchingCodexLimits else { return }
+        guard codexAccountLimits else { return }
+        guard !isFetchingCodexLimits else {
+            if force { codexFetchPending = true }
+            return
+        }
         if !force, let last = lastCodexAttempt, Date().timeIntervalSince(last) < 295 { return }
         lastCodexAttempt = Date()
         isFetchingCodexLimits = true
@@ -619,9 +655,66 @@ final class AppRuntime: ObservableObject {
             await MainActor.run {
                 self.isFetchingCodexLimits = false
                 // Turned off while asking: what was just saved is forgotten too.
-                guard self.codexAccountLimits else { return CodexAccount.forget() }
+                guard self.codexAccountLimits else {
+                    self.codexFetchPending = false
+                    return CodexAccount.forget()
+                }
+                if self.codexFetchPending {
+                    self.codexFetchPending = false
+                    return self.fetchCodexAccountLimits(force: true)
+                }
+                self.codexAccount = switch outcome {
+                case .updated: .signedIn
+                case .noLogin: .signedOut
+                case .loginExpired, .httpStatus(401): .expired
+                case .unreachable, .httpStatus: .failed(outcome.message)
+                }
                 if outcome == .updated { self.refreshUsage(force: true) }
             }
+        }
+    }
+    /// The Refresh buttons: ask both accounts for current limits, and read the logs again.
+    func refreshLimits() {
+        // Only "Allow access" may bring back a keychain prompt you turned down.
+        if !claudeNeedsPermission && !claudeKeychainDenied { fetchClaudeAccountLimits(interactive: true) }
+        fetchCodexAccountLimits(force: true)
+        refreshUsage(force: true)
+    }
+    /// Runs Claude Code's own browser sign-in, then checks the new login.
+    func signInToClaude() {
+        guard !claudeSigningIn else { return }
+        guard let binary = ProviderSession.executable("claude") else {
+            claudeSignInMessage = "Install Claude Code, then use its /login command."
+            return
+        }
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = ["auth", "login"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch {
+            claudeSignInMessage = "Could not open Claude Code."
+            return
+        }
+        claudeSigningIn = true
+        claudeSignInMessage = "Complete sign-in in Claude Code’s browser window."
+        Task {
+            for _ in 0..<600 where process.isRunning { try? await Task.sleep(for: .seconds(1)) }
+            let finished = !process.isRunning
+            if !finished { process.terminate() }
+            claudeSigningIn = false
+            guard finished, process.terminationStatus == 0 else {
+                claudeSignInMessage = "Sign-in did not finish. Try again, or use /login in Claude Code."
+                return
+            }
+            claudeSignInMessage = nil
+            ClaudeAccount.loginChanged()
+            // Take the last account's limits off the screen now, even if the new login can't be checked.
+            refreshUsage(force: true)
+            claudeAccount = .checking
+            // Turning it on asks Anthropic right away with the new login.
+            claudeAccountLimits = true
         }
     }
     /// The Usage window's "Allow access": one read that may show macOS's Keychain prompt.
@@ -647,7 +740,11 @@ final class AppRuntime: ObservableObject {
     /// Re-reads agent logs in the background (skipped if a refresh ran in the last minute, unless forced).
     func refreshUsage(force: Bool = false) {
         guard !isPreview else { return }
-        guard !isRefreshingUsage else { return }
+        guard !isRefreshingUsage else {
+            // This refresh may have read the logs and limits before they changed.
+            if force { usageRefreshPending = true }
+            return
+        }
         if !force, let usage, Date().timeIntervalSince(usage.generatedAt) < 60 { return }
         isRefreshingUsage = true
         let downloadPrices = checksForUpdates
@@ -662,6 +759,10 @@ final class AppRuntime: ObservableObject {
                 self.sendWeeklySummaryIfDue(report)
                 self.sendLimitAlerts(report)
                 self.checkSpike(report)
+                if self.usageRefreshPending {
+                    self.usageRefreshPending = false
+                    self.refreshUsage(force: true)
+                }
             }
         }
     }
@@ -739,7 +840,7 @@ final class AppRuntime: ObservableObject {
         let content = UNMutableNotificationContent()
         content.title = "Your week in Barista"
         content.body = privacyMode ? "Your private weekly summary is ready in Barista." : summary.text
-        content.userInfo = ["open": "history"]
+        content.userInfo = ["open": "history", "week": summary.weekStart.timeIntervalSince1970]
         content.categoryIdentifier = NotificationDelegate.weeklyCategory
         content.threadIdentifier = "weekly"
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "weekly-summary", content: content, trigger: nil))
@@ -869,12 +970,12 @@ final class AppRuntime: ObservableObject {
     }
     func refreshAgentStatus() {
         guard !isPreview else { return }
-        // Cursor is listed only while an older connection remains, so it can be removed.
-        for agent in HookAgent.allCases {
-            if !AgentHooks.installedCommands(agent: agent).isEmpty {
-                agentStatus[agent] = AgentHooks.isFullyInstalled(cliPath: cliPath, agent: agent) ? .connected : .moved
-            } else {
-                agentStatus[agent] = agent.isSupported && agent.isInstalled ? .disconnected : .notFound
+        for agent in HookAgent.supported {
+            agentStatus[agent] = switch AgentHooks.connection(cliPath: cliPath, agent: agent) {
+            case .connected: .connected
+            case .incomplete: .moved
+            // Installed but never run: connecting creates its folder.
+            case .disconnected: agent.isInstalled || ProviderSession.executable(agent.rawValue) != nil ? .disconnected : .notFound
             }
         }
     }
@@ -889,7 +990,7 @@ final class AppRuntime: ObservableObject {
         guard path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else { return refreshAgentStatus() }
         refreshAgentStatus()
         for agent in HookAgent.supported where status(of: agent) == .moved {
-            try? AgentHooks.repairMoved(cliPath: cliPath, agent: agent)
+            for surface in agent.surfaces { try? AgentHooks.repairMoved(cliPath: cliPath, agent: surface) }
         }
         refreshAgentStatus()
     }
@@ -897,25 +998,30 @@ final class AppRuntime: ObservableObject {
         guard !defaults.bool(forKey: "agentSuggestionDismissed") else { return [] }
         return HookAgent.supported.filter { status(of: $0) == .disconnected }
     }
-    func connectSuggestedAgents() {
-        let agents = agentsToSuggest
-        for agent in agents { setConnected(agent, true) }
-        if agents.count > 1 {
-            let names = ListFormatter.localizedString(byJoining: agents.map(\.displayName))
-            notice = agents.contains(.codex)
-                ? "\(names) connected. One step left for Codex: type /hooks in Codex and trust Barista’s hooks."
-                : "\(names) connected."
+    func connectSuggestedAgents() { connect(agentsToSuggest) }
+    /// Connects several agents with one message, naming any that failed.
+    func connect(_ agents: [HookAgent]) {
+        var connected: [HookAgent] = [], failures: [String] = []
+        for agent in agents {
+            if setConnected(agent, true) { connected.append(agent) } else if let notice { failures.append(notice) }
         }
+        guard agents.count > 1 else { return }
+        var parts = failures
+        if !connected.isEmpty { parts.append("\(ListFormatter.localizedString(byJoining: connected.map(\.displayName))) connected.") }
+        if connected.contains(.codex) { parts.append("One step left for Codex: type /hooks in Codex and trust Barista’s hooks.") }
+        notice = parts.joined(separator: " ")
     }
     func dismissAgentSuggestion() {
         defaults.set(true, forKey: "agentSuggestionDismissed")
         objectWillChange.send()
     }
-    func setConnected(_ agent: HookAgent, _ connected: Bool) {
+    @discardableResult
+    func setConnected(_ agent: HookAgent, _ connected: Bool) -> Bool {
+        defer { refreshAgentStatus() }
         do {
             if connected {
                 try agent.requireSupport()
-                try AgentHooks.install(cliPath: cliPath, agent: agent)
+                try AgentHooks.connect(cliPath: cliPath, agent: agent)
                 // Claude Code reports your plan limits only to its status line.
                 if agent == .claude { try ClaudeStatusLine.install(cliPath: cliPath) }
                 if !agentAccess { agentAccess = true }
@@ -927,12 +1033,15 @@ final class AppRuntime: ObservableObject {
                 case .grok: notice = "Grok Build connected. It keeps your Mac awake while it works, starting with its next session."
                 }
             } else {
-                try AgentHooks.uninstall(agent: agent)
+                try AgentHooks.disconnect(agent: agent)
                 if agent == .claude { try ClaudeStatusLine.uninstall() }
                 notice = "\(agent.displayName) disconnected."
             }
-        } catch { notice = "Couldn’t update \(agent.displayName) settings: \(error.localizedDescription)" }
-        refreshAgentStatus()
+            return true
+        } catch {
+            notice = "Couldn’t update \(agent.displayName) settings: \(error.localizedDescription)"
+            return false
+        }
     }
     func copy(_ text: String, message: String) {
         NSPasteboard.general.clearContents()

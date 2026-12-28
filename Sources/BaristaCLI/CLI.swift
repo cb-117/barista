@@ -264,8 +264,8 @@ struct CoffeeCLI {
                 }
                 for agent in agents {
                     try agent.requireSupport()
-                    try AgentHooks.install(cliPath: cli, agent: agent)
-                    print("Connected \(agent.displayName) (\(agent.defaultSettingsURL.path))")
+                    try AgentHooks.connect(cliPath: cli, agent: agent)
+                    for surface in agent.surfaces { print("Connected \(agent.displayName) (\(surface.defaultSettingsURL.path))") }
                 }
                 if agents.contains(.claude) {
                     try ClaudeStatusLine.install(cliPath: cli)
@@ -284,21 +284,28 @@ struct CoffeeCLI {
                 guard let agent = HookAgent(rawValue: options.values["--agent"] ?? "claude") else {
                     throw CoffeeError.message("--agent must be claude, codex, copilot, or grok.")
                 }
-                let url = options.values["--settings"].map { URL(fileURLWithPath: $0) } ?? agent.defaultSettingsURL
+                // --settings names one file; otherwise every file the agent reads.
+                let files = options.values["--settings"].map { [(agent, URL(fileURLWithPath: $0))] }
+                    ?? agent.surfaces.map { ($0, $0.defaultSettingsURL) }
                 let cli = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
                 switch options.positionals[0] {
                 case "install":
                     try agent.requireSupport()
-                    try AgentHooks.install(cliPath: cli, agent: agent, settings: url)
-                    print("Connected \(agent.displayName): \(url.path)")
+                    for (surface, url) in files {
+                        try AgentHooks.install(cliPath: cli, agent: surface, settings: url)
+                        print("Connected \(agent.displayName): \(url.path)")
+                    }
                     if agent == .codex { print("Codex runs new hooks only after you trust them: open Codex, run /hooks, and trust Barista’s hooks.") }
                 case "uninstall":
-                    try AgentHooks.uninstall(agent: agent, settings: url)
-                    print("Disconnected \(agent.displayName): \(url.path)")
+                    if options.values["--settings"] == nil { try AgentHooks.disconnect(agent: agent) }
+                    for (surface, url) in files {
+                        try AgentHooks.uninstall(agent: surface, settings: url)
+                        print("Disconnected \(agent.displayName): \(url.path)")
+                    }
                 case "status":
-                    let commands = AgentHooks.installedCommands(agent: agent, settings: url)
+                    let commands = files.flatMap { AgentHooks.installedCommands(agent: $0.0, settings: $0.1) }
                     if commands.isEmpty { print("Not connected") }
-                    else if AgentHooks.isFullyInstalled(cliPath: cli, agent: agent, settings: url) { print("Connected: \(commands.joined(separator: ", "))") }
+                    else if files.allSatisfy({ AgentHooks.isFullyInstalled(cliPath: cli, agent: $0.0, settings: $0.1) }) { print("Connected: \(commands.joined(separator: ", "))") }
                     else { print("Needs repair (incomplete or another copy): run barista hooks install\(agent == .claude ? "" : " --agent \(agent.rawValue)")") }
                 default: throw CoffeeError.message("Use: barista hooks install|uninstall|status [--agent claude|codex|copilot|grok] [--settings PATH]")
                 }
@@ -546,20 +553,19 @@ struct AgentHook {
         let event = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any]
         // Grok Build also runs Claude Code's hooks; its own hook (from ~/.grok/hooks) handles the session.
         // A Claude process nested under Grok inherits Grok's environment, so skip only Grok's own session.
-        if agent == .claude {
-            let environment = ProcessInfo.processInfo.environment
-            if let grokID = environment["GROK_SESSION_ID"], !grokID.isEmpty {
-                if event?["session_id"] as? String == grokID { return }
-            } else if let hook = environment["GROK_HOOK_EVENT"], !hook.isEmpty {
-                return
-            }
-        }
+        if agent == .claude, isGrokSession(event, id: "session_id") { return }
         var name = eventName ?? event?["hook_event_name"] as? String
-        // Only the agent's user-submit event can persist prompt text.
-        if agent != .cursor, let event, name == agent.events.first,
+        // The grok CLI can run ~/.cursor hooks as well as its own; its own handles the session, if it's complete.
+        if agent == .cursor, isGrokSession(event, id: "conversation_id"),
+           AgentHooks.isFullyInstalled(cliPath: URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path, agent: .grok) {
+            print(name == "beforeSubmitPrompt" ? #"{"continue":true}"# : "{}")
+            return
+        }
+        // Only the agent's user-submit event can persist prompt text. Grok Build's desktop app uses the .cursor hooks.
+        if let event, name == agent.events.first,
            let text = event["prompt"] as? String {
             let folder = ((event["workspace_roots"] as? [Any])?.first as? String) ?? (event["cwd"] as? String)
-            PromptLog.save(agent: agent, text: text, project: folder.map { ($0 as NSString).lastPathComponent })
+            PromptLog.save(agent: agent == .cursor ? .grok : agent, text: text, project: folder.map { ($0 as NSString).lastPathComponent })
         }
         if agent == .copilot, let event, let name {
             copilot(event, name: name)
@@ -589,6 +595,15 @@ struct AgentHook {
         }
     }
 
+    /// Whether the grok CLI ran this hook for its own session.
+    private func isGrokSession(_ event: [String: Any]?, id: String) -> Bool {
+        let environment = ProcessInfo.processInfo.environment
+        if let grokID = environment["GROK_SESSION_ID"], !grokID.isEmpty {
+            return event?[id] as? String == grokID || event?["session_id"] as? String == grokID
+        }
+        return !(environment["GROK_HOOK_EVENT"] ?? "").isEmpty
+    }
+
     /// GitHub Copilot CLI: camelCase events, `sessionId` in the payload.
     private func copilot(_ event: [String: Any], name: String) {
         guard let session = event["sessionId"] as? String, let key = HookLeaseStore.key("copilot-\(session)") else { return }
@@ -603,7 +618,8 @@ struct AgentHook {
         }
     }
 
-    /// Cursor: records prompts and stops for usage tracking, and keeps the Mac awake per conversation.
+    /// Grok Build's desktop app and older CLI (formerly Cursor): records prompts and stops for usage
+    /// tracking, and keeps the Mac awake per conversation.
     private func cursor(_ event: [String: Any], name: String) {
         guard let conversation = event["conversation_id"] as? String else { return }
         let generation = event["generation_id"] as? String ?? ""
@@ -620,7 +636,8 @@ struct AgentHook {
         guard let key = HookLeaseStore.key("cursor-\(conversation)") else { return }
         let store = HookLeaseStore(socketPath: socketPath)
         let folder = ((event["workspace_roots"] as? [Any])?.first as? String).map { ($0 as NSString).lastPathComponent } ?? ""
-        let title = folder.isEmpty ? agent.displayName : "\(agent.displayName) · \(folder.prefix(80))"
+        let product = HookAgent.grok.displayName
+        let title = folder.isEmpty ? product : "\(product) · \(folder.prefix(80))"
         switch name {
         case "beforeSubmitPrompt": ensure(key, store: store, title: title, userInitiated: true)
         case "postToolUse", "afterAgentResponse": ensure(key, store: store, title: title, userInitiated: false)

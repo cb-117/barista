@@ -102,8 +102,10 @@ public enum MCPConfig {
     /// Passes when there is no entry, or when it is exactly what Barista writes.
     private static func requireManaged(_ existing: Any?, agent: HookAgent) throws {
         guard let existing else { return }
-        guard let existing = existing as? [String: Any], let command = existing["command"] as? String, isManaged(command),
-              NSDictionary(dictionary: existing).isEqual(to: entry(for: agent, cliPath: command)) else { throw conflict }
+        guard var existing = existing as? [String: Any], let command = existing["command"] as? String, isManaged(command) else { throw conflict }
+        // "Copy MCP setup" leaves out the type, which Claude Code takes as stdio.
+        if agent == .claude, existing["type"] == nil { existing["type"] = "stdio" }
+        guard NSDictionary(dictionary: existing).isEqual(to: entry(for: agent, cliPath: command)) else { throw conflict }
     }
 
     private static func entry(for agent: HookAgent, cliPath: String) -> [String: Any] {

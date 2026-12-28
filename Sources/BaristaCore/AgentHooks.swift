@@ -44,8 +44,26 @@ public enum HookAgent: String, CaseIterable, Sendable {
             return base.appendingPathComponent("hooks/barista.json")
         }
     }
-    /// The agent has been used by this account (its config folder exists).
-    public var isInstalled: Bool {
+    /// The hook files to manage for this agent. Grok Build is two programs: the `grok` CLI reads
+    /// ~/.grok/hooks, while its desktop app and the older `agent` CLI (both formerly Cursor) still read
+    /// ~/.cursor/hooks.json. Connecting it covers whichever this account uses.
+    public var surfaces: [HookAgent] {
+        guard self == .grok else { return [self] }
+        let used = [HookAgent.grok, .cursor].filter(\.isUsed)
+        return used.isEmpty ? [.grok] : used
+    }
+    /// The agent has been used by this account (a config folder exists), or, for Grok Build, its command is installed.
+    public var isInstalled: Bool { surfaces.contains(where: \.isUsed) }
+    /// Grok Build's two commands can be installed before their folders exist.
+    private var isUsed: Bool {
+        if hasConfigFolder { return true }
+        switch self {
+        case .grok: return ProviderSession.executable("grok") != nil
+        case .cursor: return ProviderSession.executable("cursor-agent") != nil
+        default: return false
+        }
+    }
+    private var hasConfigFolder: Bool {
         var folder = defaultSettingsURL.deletingLastPathComponent()
         // Copilot's and Grok's hooks folder may not exist yet; the agent's own folder is enough.
         if self == .copilot || self == .grok { folder = folder.deletingLastPathComponent() }
@@ -132,6 +150,30 @@ public enum AgentHooks {
             path = executable
         }
         return path == "barista" || (path.hasPrefix("/") && path.hasSuffix("/barista"))
+    }
+
+    public enum Connection: Sendable { case connected, incomplete, disconnected }
+
+    /// How the agent's own hook files stand, across every surface it has.
+    public static func connection(cliPath: String, agent: HookAgent) -> Connection {
+        let surfaces = agent.surfaces
+        if surfaces.allSatisfy({ isFullyInstalled(cliPath: cliPath, agent: $0) }) { return .connected }
+        return surfaces.allSatisfy { installedCommands(agent: $0).isEmpty } ? .disconnected : .incomplete
+    }
+    public static func connect(cliPath: String, agent: HookAgent) throws {
+        try each(agent.surfaces) { try install(cliPath: cliPath, agent: $0) }
+    }
+    /// Covers both Grok Build files, even when its folder looks unused.
+    public static func disconnect(agent: HookAgent) throws {
+        try each(agent == .grok ? [.grok, .cursor] : [agent]) { try uninstall(agent: $0) }
+    }
+    /// One unreadable file doesn't stop the other; the first failure is reported afterwards.
+    private static func each(_ surfaces: [HookAgent], _ body: (HookAgent) throws -> Void) throws {
+        var failure: Error?
+        for surface in surfaces {
+            do { try body(surface) } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
     }
 
     /// Commands Barista has installed, or an empty array when not connected.

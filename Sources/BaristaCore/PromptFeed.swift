@@ -37,7 +37,7 @@ public struct PromptFeed: Sendable {
         if let saved = Source(PromptLog.savedURL(folder), kind: nil) { sources.append(saved) }
         let roots = home.map { [$0.appendingPathComponent(".claude/projects")] } ?? UsageLocations.claudeProjects
         let codex = home?.appendingPathComponent(".codex") ?? UsageLocations.codexHome
-        for (kind, paths) in [(HookAgent.claude, roots), (.codex, [codex.appendingPathComponent("sessions")])] {
+        for (kind, paths) in [(HookAgent.claude, roots), (.codex, ["sessions", "archived_sessions"].map(codex.appendingPathComponent))] {
             guard agent == nil || kind.rawValue == agent else { continue }
             for path in Set(paths) {
                 sources += PromptLog.files(in: path, since: since).compactMap { Source($0, kind: kind) }

@@ -22,6 +22,8 @@ public struct LimitWindow: Sendable, Equatable {
     public var limitAt: Date?
     /// "over" when on course to run out before the reset, else "ok".
     public var pace: String?
+    /// Extra usage is an optional budget on top of a plan. Spending it all doesn't use up the plan.
+    public var isPlanWindow: Bool { id != "extra_usage" }
 
     /// Fills in the pace fields from the time the window has left.
     mutating func applyPace(now: Date) {
@@ -141,7 +143,9 @@ public enum ClaudeLimits {
     }
 
     /// Saves Claude Code's `rate_limits` (when it sent them) for the Usage & Limits view.
+    /// A reply without any keeps the last ones.
     public static func record(_ rateLimits: [String: Any], now: Date = Date()) {
+        guard !windows(rateLimits, now: now).isEmpty else { return }
         let object: [String: Any] = ["observedAt": UsageStore.formatDate(now), "rateLimits": rateLimits]
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
         try? FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
@@ -150,7 +154,10 @@ public enum ClaudeLimits {
 
     static func current(now: Date) -> PlanLimits {
         let candidates = [ClaudeAccount.current(now: now), fromStatusLine(now: now), fromApp(now: now)].compactMap { $0 }
-        guard var newest = candidates.max(by: { ($0.observedAt ?? .distantPast) < ($1.observedAt ?? .distantPast) }) else {
+            .filter { !$0.windows.isEmpty }
+        // A newer reply with no plan limits, or only extra usage, doesn't hide an older one that has them.
+        let plans = candidates.filter { $0.windows.contains(where: \.isPlanWindow) }
+        guard var newest = (plans.isEmpty ? candidates : plans).max(by: { ($0.observedAt ?? .distantPast) < ($1.observedAt ?? .distantPast) }) else {
             return .unavailable(.claude, name: "Claude plan")
         }
         newest.plan = ClaudeProfile.planName()
@@ -162,6 +169,11 @@ public enum ClaudeLimits {
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let observed = (object["observedAt"] as? String).flatMap(UsageStore.parseDate),
               let limits = object["rateLimits"] as? [String: Any] else { return nil }
+        return PlanLimits(agent: .claude, name: "Claude plan", source: "Claude Code", observedAt: observed, plan: nil, credits: nil,
+                          windows: windows(limits, now: now))
+    }
+
+    private static func windows(_ limits: [String: Any], now: Date) -> [LimitWindow] {
         var windows: [LimitWindow] = []
         for (id, minutes) in [("five_hour", 300), ("seven_day", 10080)] {
             guard let raw = limits[id] as? [String: Any], let used = raw["used_percentage"] as? NSNumber else { continue }
@@ -177,8 +189,10 @@ public enum ClaudeLimits {
             spend.period = raw["period"] as? String
             windows.append(spend)
         }
-        return PlanLimits(agent: .claude, name: "Claude plan", source: "Claude Code", observedAt: observed, plan: nil, credits: nil, windows: windows)
+        return windows
     }
+    /// Another account may have signed in: forget what the status line said about the last one.
+    static func forgetStatusLine() { try? FileManager.default.removeItem(at: statusLineFile) }
 
     private static func fromApp(now: Date) -> PlanLimits? {
         guard let data = try? Data(contentsOf: appFile),
@@ -251,12 +265,25 @@ public enum ClaudeAccount {
     private final class TokenCache: @unchecked Sendable {
         private let lock = NSLock()
         private var value: (token: String, expires: Date)?
+        private var login = 0
+        /// Changes with each sign-in, so work begun with an earlier login can't save its result.
+        var current: Int { lock.lock(); defer { lock.unlock() }; return login }
+        func change(_ body: () -> Void) { lock.lock(); defer { lock.unlock() }; login += 1; value = nil; body() }
+        /// Runs `body` unless someone signed in since `expected`.
+        func unlessChanged(since expected: Int, _ body: () throws -> Void) rethrows -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard login == expected else { return false }
+            try body()
+            return true
+        }
         func get(now: Date) -> String? {
             lock.lock(); defer { lock.unlock() }
             guard let value, value.expires.timeIntervalSince(now) > 60 else { return nil }
             return value.token
         }
-        func set(_ token: String, expires: Date) { lock.lock(); value = (token, expires); lock.unlock() }
+        func set(_ token: String, expires: Date, login expected: Int) {
+            _ = unlessChanged(since: expected) { value = (token, expires) }
+        }
         func clear() { lock.lock(); value = nil; lock.unlock() }
     }
     private static let cache = TokenCache()
@@ -266,6 +293,7 @@ public enum ClaudeAccount {
         if testCredentials == nil, let token = cache.get(now: now) {
             return .token(token, expires: now.addingTimeInterval(61))
         }
+        let login = cache.current
         let data: Data
         if let path = testCredentials {
             guard let file = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return .noLogin }
@@ -282,7 +310,7 @@ public enum ClaudeAccount {
         guard let expiresMs = (oauth["expiresAt"] as? NSNumber)?.doubleValue else { return .expired }
         let expires = Date(timeIntervalSince1970: expiresMs / 1000)
         guard expires.timeIntervalSince(now) > 60 else { return .expired }
-        if testCredentials == nil { cache.set(token, expires: expires) }
+        if testCredentials == nil { cache.set(token, expires: expires, login: login) }
         return .token(token, expires: expires)
     }
 
@@ -318,6 +346,7 @@ public enum ClaudeAccount {
 
     /// Asks Anthropic for the account's current limits and saves them. Keeps the old result on any failure.
     public static func refresh(interactive: Bool = false) async -> Outcome {
+        let login = cache.current
         let token: String
         switch credential(interactive: interactive) {
         case .token(let value, _): token = value
@@ -326,13 +355,15 @@ public enum ClaudeAccount {
         case .needsPermission: return .needsPermission
         case .denied: return .denied
         }
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-        request.setValue("Barista/\(BaristaVersion.current)", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        var reply = await request(token)
+        // Signing in again (or a renewal) replaces the login, so the remembered one is refused before its
+        // time. Read the saved login again, and ask once more only if it changed.
+        if case .failure(.status(401)) = reply {
+            cache.clear()
+            if case .token(let current, _) = credential(interactive: false), current != token { reply = await request(current) }
+        }
         let usage: [String: Any]
-        switch await AccountRequest.json(request) {
+        switch reply {
         case .success(let object): usage = object
         case .failure(.unreachable(let detail)): return .unreachable(detail)
         case .failure(.status(let status)): return .httpStatus(status)
@@ -341,11 +372,28 @@ public enum ClaudeAccount {
             let object: [String: Any] = ["observedAt": UsageStore.formatDate(Date()), "usage": cachedUsage(usage)]
             let saved = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
             try FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
-            try saved.write(to: resultFile, options: .atomic)
+            let same = try cache.unlessChanged(since: login) { try saved.write(to: resultFile, options: .atomic) }
+            guard same else { return .unreachable("the login changed") }
         } catch {
             return .unreachable("couldn\u{2019}t save the result")
         }
         return .updated
+    }
+
+    private static func request(_ token: String) async -> Result<[String: Any], AccountRequest.Failure> {
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+        request.setValue("Barista/\(BaristaVersion.current)", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return await AccountRequest.json(request)
+    }
+
+    /// After signing in, maybe to another account: forget the remembered login and the last account's
+    /// limits, and drop the reply to any request still under way.
+    public static func loginChanged() {
+        cache.change { try? FileManager.default.removeItem(at: resultFile) }
+        ClaudeLimits.forgetStatusLine()
     }
 
     /// Keep the response shape older versions read, and only the fields used by windows(_:now:).

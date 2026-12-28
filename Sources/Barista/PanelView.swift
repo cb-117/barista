@@ -400,7 +400,8 @@ struct CoffeePopover: View {
                     .accessibilityHint("Lets your Mac sleep again. Commands and agents keep running.")
                     .help("End every awake session. Commands and agents keep running.")
             }
-            Button { runtime.onShowUsage?(.overview) } label: {
+            // Without limits the button shows tokens, so open a page that has them.
+            Button { runtime.onShowUsage?(runtime.limitsSummary == nil && (runtime.usage?.periods.first?.totalTokens ?? 0) > 0 ? .projects : .overview) } label: {
                 Label(usageButtonTitle, systemImage: "chart.bar").lineLimit(1)
             }
             .help("Usage & Limits: your plan limits and each agent’s tokens. Costs are API-price estimates, not your subscription bill.")

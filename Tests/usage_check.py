@@ -38,6 +38,9 @@ def run(home, data, *args, stdin=None, ok=True, tz=None, extra=None):
     env['COPILOT_HOME'] = str(home / '.copilot')
     env['GROK_HOME'] = str(home / '.grok')
     env.pop('XDG_DATA_HOME', None)
+    # A real Grok Build install must not change what these homes connect.
+    env['PATH'] = os.pathsep.join(p for p in env['PATH'].split(os.pathsep)
+                                  if not any((Path(p) / name).exists() for name in ('grok', 'cursor-agent')))
     env['BARISTA_CLAUDE_APP_DIR'] = str(Path(data) / 'claude-app')
     if tz:
         env['TZ'] = tz
@@ -361,6 +364,8 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
                 self.send_header('Location', '/elsewhere')
             self.end_headers()
             self.wfile.write(body if served['status'] == 200 else b'{"error":"nope"}')
+            if served.get('replace'):
+                served.pop('replace')(); served['status'] = 200
         def log_message(self, *args): pass
     server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -402,6 +407,20 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
     write_credentials(int((time.time() + 3600) * 1000)); served['status'] = 500
     run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
     assert served['count'] == 2 and report(home, data)['limits'][0]['source'] == 'Claude account', 'errors keep the previous result'
+    # A newer status line reply without limits doesn't hide the account's.
+    for nothing in ({}, {'five_hour': None}, {'limits': []}):
+        run(home, data, 'statusline', stdin=json.dumps({'model': {'display_name': 'Opus'}, 'rate_limits': nothing}))
+    assert report(home, data)['limits'][0]['source'] == 'Claude account', 'an empty reply keeps the usable limits'
+    # A login replaced since it was read (by signing in again) is read once more, not reported as refused.
+    if '/rust/' not in str(cli):  # Only the Mac app remembers a login between requests.
+        served['status'] = 401
+        served['replace'] = lambda: credentials.write_text(credentials.read_text().replace('test-token-123', 'test-token-456'))
+        run(home, data, 'limits', 'refresh', extra=account_env)
+        assert served['count'] == 4 and served['auth'] == 'Bearer test-token-456', served
+        served['status'] = 401
+        run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
+        assert served['count'] == 5, 'the same refused login is not sent twice'
+        write_credentials(int((time.time() + 3600) * 1000)); served['count'] = 2
     served['status'] = 302
     run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
     assert served['count'] == 3 and 'followed' not in served, f'a redirect is never followed: {served}'
@@ -662,6 +681,20 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
     assert today['inputTokens'] == (100 if counts_early else 0), ('a request at 00:15 local time is today; future ones are not', today)
     print('PASS periods: exact boundaries in half-hour time zones, nothing after now', flush=True)
 
+    # A log entry with an empty model ID counts as "unknown" instead of ending Barista, also once cached.
+    blank_home, blank_data = temporary / 'blank-home', temporary / 'blank-data'
+    (blank_home / '.claude' / 'projects' / 'p').mkdir(parents=True)
+    log = blank_home / '.claude' / 'projects' / 'p' / 's.jsonl'
+    log.write_text(entry(now - datetime.timedelta(minutes=1), 'm3').replace('claude-opus-5-5', ''))
+    blank = usage(blank_home, blank_data)
+    assert blank['totalTokens'] == 100 and [m['model'] for m in blank['agents'][0]['models']] == ['unknown'], blank
+    cache = next(blank_data.glob('usage-cache*.json'))
+    assert 'unknown\\u001f' in cache.read_text(), 'the cache key this test rewrites'
+    cache.write_text(cache.read_text().replace('unknown\\u001f', '\\u001f'))
+    blank = usage(blank_home, blank_data)
+    assert blank['totalTokens'] == 100 and [m['model'] for m in blank['agents'][0]['models']] == ['unknown'], blank
+    print('PASS empty model IDs: counted as unknown, from logs and from an older cache', flush=True)
+
     # Periods: requests from the fixture's past dates are outside today; a fresh one is inside.
     empty = temporary / 'empty-home'
     empty.mkdir()
@@ -776,11 +809,70 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
         print('PASS retired Cursor hooks: new connections refused, old ones removed cleanly (setup check skipped on Windows)', flush=True)
         print('All usage checks passed.', flush=True)
         raise SystemExit(0)
+    # Grok Build is the grok CLI (~/.grok) and the app that was Cursor (~/.cursor). Either one is enough.
+    app_only = temporary / 'grok-app-home'
+    (app_only / '.cursor').mkdir(parents=True)
+    def grok(*args):
+        return run(app_only, fresh, 'hooks', *args, '--agent', 'grok', extra={'GROK_HOME': ''}).stdout
+    assert grok('status').startswith('Not connected')
+    grok('install')
+    app_hooks = json.loads((app_only / '.cursor' / 'hooks.json').read_text())
+    assert set(app_hooks['hooks']) == {'beforeSubmitPrompt', 'postToolUse', 'afterAgentResponse', 'stop', 'sessionEnd'}, app_hooks
+    assert not (app_only / '.grok').exists() and grok('status').startswith('Connected'), grok('status')
+    (app_only / '.grok').mkdir()
+    assert grok('status').startswith('Needs repair'), 'the CLI arrived later and is not connected yet'
+    grok('install')
+    assert grok('status').startswith('Connected') and (app_only / '.grok' / 'hooks' / 'barista.json').exists()
+    # An unreadable desktop file doesn't stop the CLI's hooks from being removed.
+    broken = app_only / '.cursor' / 'hooks.json'
+    good = broken.read_text()
+    broken.write_text('{')
+    run(app_only, fresh, 'hooks', 'uninstall', '--agent', 'grok', extra={'GROK_HOME': ''}, ok=False)
+    assert not (app_only / '.grok' / 'hooks' / 'barista.json').exists() and broken.read_text() == '{'
+    broken.write_text(good)
+    grok('install')
+    if os.name != 'nt':
+        # Installed but never run: the command is enough, and both programs are connected at once.
+        early = temporary / 'grok-early-home'
+        (early / '.local' / 'bin').mkdir(parents=True)
+        for name in ('grok', 'cursor-agent'):
+            (early / '.local' / 'bin' / name).write_text('#!/bin/sh\n')
+            (early / '.local' / 'bin' / name).chmod(0o755)
+        run(early, fresh, 'hooks', 'install', '--agent', 'grok', extra={'GROK_HOME': ''})
+        assert (early / '.grok' / 'hooks' / 'barista.json').exists() and (early / '.cursor' / 'hooks.json').exists()
+    # The grok CLI may run both sets of hooks for one session: only its own counts.
+    def grok_app_prompt(conversation, **environment):
+        reply = run(app_only, app_only / 'data', 'hook', '--agent', 'cursor', '--socket', str(temporary / 'none' / 'control.sock'), '--no-launch',
+                    stdin=json.dumps({'hook_event_name': 'beforeSubmitPrompt', 'conversation_id': conversation, 'generation_id': 'g', 'prompt': 'Invented'}),
+                    extra={'GROK_HOME': '', 'GROK_SESSION_ID': '', 'GROK_HOOK_EVENT': '', **environment})
+        assert json.loads(reply.stdout) == {'continue': True}, reply.stdout
+    log = app_only / 'data' / 'cursor-usage.jsonl'
+    grok_app_prompt('same', GROK_SESSION_ID='same')
+    assert not log.exists(), 'the CLI session is not counted twice'
+    native = app_only / '.grok' / 'hooks' / 'barista.json'
+    complete = native.read_text()
+    partial = json.loads(complete)
+    del partial['hooks']['UserPromptSubmit']
+    native.write_text(json.dumps(partial))
+    grok_app_prompt('partial', GROK_SESSION_ID='partial')
+    assert len(log.read_text().splitlines()) == 1, 'incomplete CLI hooks never swallow a prompt'
+    log.unlink()
+    native.write_text(complete)
+    grok_app_prompt('app')
+    assert len(log.read_text().splitlines()) == 1 and not (app_only / 'data' / 'prompts.jsonl').exists(), 'prompts stay unsaved by default'
+    (app_only / 'data' / 'prompt-settings.json').write_text('{"grok": true}')
+    grok_app_prompt('app')
+    [saved_prompt] = [json.loads(l) for l in (app_only / 'data' / 'prompts.jsonl').read_text().splitlines()]
+    assert saved_prompt['agent'] == 'grok' and saved_prompt['text'] == 'Invented', saved_prompt
+    grok('uninstall')
+    assert not (app_only / '.cursor' / 'hooks.json').exists() and not (app_only / '.grok' / 'hooks' / 'barista.json').exists()
+    assert grok('status').startswith('Not connected')
+    print('PASS Grok Build: connects the CLI, the desktop app or both, counts a session once, disconnects both', flush=True)
     (empty / '.cursor').mkdir()
     (empty / '.grok').mkdir(exist_ok=True)
     setup = run(empty, fresh, 'setup', '--socket', str(temporary / 'none' / 'control.sock'), '--no-launch', ok=False)
     assert 'Connected Grok Build' in setup.stdout and 'Connected Cursor' not in setup.stdout, setup
     assert (empty / '.grok' / 'hooks' / 'barista.json').exists()
-    assert not (empty / '.cursor' / 'hooks.json').exists()
-    print('PASS retired Cursor hooks: new connections refused, old ones removed cleanly, setup connects Grok Build and skips legacy Cursor', flush=True)
+    assert (empty / '.cursor' / 'hooks.json').exists(), 'the Grok Build desktop app reads this file'
+    print('PASS former Cursor hooks: refused by that name, removed cleanly, and set up as Grok Build', flush=True)
     print('All usage checks passed.', flush=True)

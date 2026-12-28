@@ -50,7 +50,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         runtime.onShowPanel = { [weak self] in self?.showPanel() }
         runtime.onShowUsage = { [weak self] tab in
             self?.popover.performClose(nil)
+            // Only the panel's token count opens Projects, and it counts today.
+            if tab == .projects { self?.mainWindow.navigation.drillIn(.today) }
             self?.mainWindow.show(tab: tab)
+        }
+        runtime.onShowWeek = { [weak self] start in
+            self?.mainWindow.navigation.week(from: start)
+            self?.mainWindow.show(page: .history)
         }
         runtime.onShowDashboard = { [weak self] in
             self?.popover.performClose(nil)
@@ -121,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = item?.button else { return }
         let active = runtime.session.isActive
         let agents = runtime.session.sessions.filter { $0.source == .agent }.count
-        let peak = runtime.usage?.limits.flatMap(\.windows).map(\.usedPercent).max()
+        let peak = runtime.usage?.limits.flatMap(\.windows).filter(\.isPlanWindow).map(\.usedPercent).max()
         let percent = peak.map { "\($0 >= 95 ? "! " : "")\(Int($0.rounded()))%" }
         let clock = active ? runtime.session.menuBarCountdown : nil
         let count = agents > 0 ? "\(agents) AI" : nil

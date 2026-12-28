@@ -320,7 +320,10 @@ pub fn capacity(metrics: &Value) -> Value {
 }
 
 pub fn advice(args: &Value, plans: &Value) -> Value {
-    let capacity = capacity(&sampled_health());
+    preflight(args, &capacity(&sampled_health()), plans)
+}
+
+fn preflight(args: &Value, capacity: &Value, plans: &Value) -> Value {
     let requested = args["agents"].as_f64().unwrap_or(1.0) as u64;
     let mut recommended = requested.min(capacity["agents"].as_u64().unwrap_or(0));
     let mut reasons = rows(&capacity["limits"]).to_vec();
@@ -336,10 +339,11 @@ pub fn advice(args: &Value, plans: &Value) -> Value {
         {
             unknowns.push(json!("stale plan data"))
         }
-        let windows = rows(&plan["windows"]);
+        // Extra usage is an optional budget on top of a plan. Spending it all doesn't use up the plan.
+        let windows: Vec<&Value> = rows(&plan["windows"]).iter().filter(|w| w["id"] != "extra_usage").collect();
         let used_up = |w: &Value| w["usedPercent"].as_f64().is_some_and(|used| used > 95.0);
         // One used-up window stops its agent, whatever its other windows have left.
-        available |= windows.iter().any(|w| w["usedPercent"].is_number()) && !windows.iter().any(used_up);
+        available |= windows.iter().any(|w| w["usedPercent"].is_number()) && !windows.iter().any(|w| used_up(w));
         for w in windows {
             let Some(used) = w["usedPercent"].as_f64() else { continue };
             has_plan = true;
@@ -379,6 +383,16 @@ pub fn advice(args: &Value, plans: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spent_extra_usage_does_not_block_a_plan() {
+        let window = |id: &str, used: f64| json!({"id":id,"usedPercent":used});
+        let capacity = json!({"agents":4,"limits":[],"unknowns":[]});
+        let args = json!({"agents":2,"minutes":30});
+        let plans = json!([{"windows":[window("five_hour", 0.0), window("extra_usage", 100.0)]}]);
+        assert_eq!(preflight(&args, &capacity, &plans)["decision"], "proceed");
+        let plans = json!([{"windows":[window("five_hour", 100.0), window("extra_usage", 0.0)]}]);
+        assert_eq!(preflight(&args, &capacity, &plans)["decision"], "defer");
+    }
     #[test]
     fn days_with_only_activity_or_only_usage_are_listed() {
         let report = json!({"activeDays":{"2026-12-08":300},"periods":[{"id":"all","projects":[

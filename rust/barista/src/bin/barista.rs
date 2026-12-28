@@ -230,8 +230,10 @@ fn run(arguments: Vec<String>) -> Result<i32> {
             };
             for agent in &agents {
                 agent.require_support()?;
-                hooks::install(&cli_path(), *agent, None)?;
-                println!("Connected {} ({})", agent.display_name(), agent.default_settings().display());
+                hooks::connect(&cli_path(), *agent)?;
+                for surface in agent.surfaces() {
+                    println!("Connected {} ({})", agent.display_name(), surface.default_settings().display());
+                }
                 if *agent == HookAgent::Claude {
                     // Claude Code shares its plan limits only with its status line.
                     hooks::statusline_install(&cli_path(), None)?;
@@ -289,25 +291,46 @@ fn run(arguments: Vec<String>) -> Result<i32> {
             let agent = HookAgent::parse(options.values.get("--agent").map_or("claude", String::as_str))
                 .ok_or_else(|| CoffeeError::msg("--agent must be claude, codex, copilot, or grok."))?;
             let settings = options.values.get("--settings").map(PathBuf::from);
-            let url = settings.clone().unwrap_or_else(|| agent.default_settings());
+            // --settings names one file; otherwise every file the agent reads.
+            let files: Vec<(HookAgent, PathBuf)> = match settings {
+                Some(url) => vec![(agent, url)],
+                None => agent
+                    .surfaces()
+                    .into_iter()
+                    .map(|surface| (surface, surface.default_settings()))
+                    .collect(),
+            };
             match options.positionals[0].as_str() {
                 "install" => {
                     agent.require_support()?;
-                    hooks::install(&cli_path(), agent, Some(&url))?;
-                    println!("Connected {}: {}", agent.display_name(), url.display());
+                    for (surface, url) in &files {
+                        hooks::install(&cli_path(), *surface, Some(url))?;
+                        println!("Connected {}: {}", agent.display_name(), url.display());
+                    }
                     if agent == HookAgent::Codex {
                         println!("Codex runs new hooks only after you trust them: open Codex, run /hooks, and trust Barista’s hooks.");
                     }
                 }
                 "uninstall" => {
-                    hooks::uninstall(agent, Some(&url))?;
-                    println!("Disconnected {}: {}", agent.display_name(), url.display());
+                    if !options.values.contains_key("--settings") {
+                        hooks::disconnect(agent)?;
+                    }
+                    for (surface, url) in &files {
+                        hooks::uninstall(*surface, Some(url))?;
+                        println!("Disconnected {}: {}", agent.display_name(), url.display());
+                    }
                 }
                 "status" => {
-                    let commands = hooks::installed_commands(agent, Some(&url));
+                    let commands: Vec<String> = files
+                        .iter()
+                        .flat_map(|(surface, url)| hooks::installed_commands(*surface, Some(url)))
+                        .collect();
                     if commands.is_empty() {
                         println!("Not connected");
-                    } else if hooks::is_fully_installed(&cli_path(), agent, Some(&url)) {
+                    } else if files
+                        .iter()
+                        .all(|(surface, url)| hooks::is_fully_installed(&cli_path(), *surface, Some(url)))
+                    {
                         println!("Connected: {}", commands.join(", "));
                     } else {
                         println!(
