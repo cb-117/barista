@@ -62,7 +62,9 @@ public struct AgentUsage: Sendable, Equatable {
 
 /// One project's usage within a period (docs/USAGE.md, "Projects and active time").
 public struct ProjectUsage: Sendable, Equatable, Identifiable {
-    public var id: String { project ?? "\u{0}unknown" }
+    /// Stored, not computed: Swift 6.1 (GitHub's Macs) drops the `??` fallback when it builds the key path
+    /// SwiftUI reads this through, which crashed 0.2.0 for activity with no folder.
+    public let id: String
     /// The Git repository (or folder); nil for activity with no folder.
     public let project: String?
     public let name: String
@@ -73,6 +75,16 @@ public struct ProjectUsage: Sendable, Equatable, Identifiable {
     public var days: [ProjectDay]
     /// Every agent's models together, in report order: (agent, model).
     public var modelOrder: [(UsageAgent, String)]
+
+    init(project: String?, name: String, totals: UsageTotals, agents: [AgentUsage], days: [ProjectDay], modelOrder: [(UsageAgent, String)]) {
+        id = project ?? "\u{0}unknown"
+        self.project = project
+        self.name = name
+        self.totals = totals
+        self.agents = agents
+        self.days = days
+        self.modelOrder = modelOrder
+    }
 
     public var models: [(agent: UsageAgent, totals: UsageTotals)] {
         modelOrder.compactMap { agent, model in

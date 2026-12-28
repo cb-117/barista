@@ -155,6 +155,8 @@ jobs:
           echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
       - name: Build universal app
         run: zsh scripts/build-app.sh --universal
+      - name: Packaged app stays open
+        run: python3 Tests/app_smoke.py
       - name: Notarize app
         env:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
