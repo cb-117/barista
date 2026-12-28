@@ -9,6 +9,10 @@ new version and date, and start a fresh **Unreleased** section above it.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+- **Fixed a crash on Mac.** Barista 0.2.0 could quit when you opened Usage, Projects, Models, Spend or History if some agent activity had no project folder.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

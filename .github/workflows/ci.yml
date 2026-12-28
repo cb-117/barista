@@ -25,6 +25,8 @@ jobs:
           node Tests/report_daily_check.mjs
       - name: App bundle
         run: zsh scripts/build-app.sh --universal
+      - name: Packaged app stays open
+        run: python3 Tests/app_smoke.py
       - name: Zip app
         run: ditto -c -k --sequesterRsrc --keepParent build/Barista.app Barista.zip
       - name: Upload build
