@@ -432,6 +432,7 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
         # Signing in while another process asks with the old login: its reply is dropped, and so is anything older.
         write_credentials(int((time.time() + 3600) * 1000)); served['status'] = 200
         marker = data / 'claude-sign-in'
+        before = (data / 'claude-account-limits.json').read_text()
         served['during'] = lambda: marker.write_text('0 another-sign-in')
         dropped = run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
         assert 'login changed' in dropped.stdout + dropped.stderr, dropped
@@ -444,7 +445,22 @@ with tempfile.TemporaryDirectory(prefix='barista-usage-') as temporary:
         for moment, shown in ((at + 0.3, True), (at + 0.462, False)):
             (switched / 'claude-sign-in').write_text(f'{moment} invented')
             assert report(home, switched)['limits'][0]['available'] is shown, (moment, shown)
+        # A saved result that couldn't be deleted is still hidden, and one from the sign-in's own second is shown.
+        observed = datetime.datetime.fromisoformat(json.loads(before)['observedAt'].replace('Z', '+00:00')).timestamp()
+        for moment, shown in ((observed + 1.2, False), (observed + 0.9, True)):
+            marker.write_text(f'{moment} invented')
+            assert report(home, data)['limits'][0]['available'] is shown, (moment, shown)
         marker.unlink()
+        # A read-only lock still works; one that another process never lets go of fails instead of hanging.
+        served['during'] = None
+        lock = data / 'claude-sign-in.lock'
+        lock.chmod(0o400)
+        run(home, data, 'limits', 'refresh', extra=account_env)
+        import fcntl
+        with lock.open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            stuck = run(home, data, 'limits', 'refresh', extra=account_env, ok=False)
+            assert 'save the result' in stuck.stdout + stuck.stderr, stuck
         served['count'] = 2
     served['status'] = 302
     run(home, data, 'limits', 'refresh', extra=account_env, ok=False)

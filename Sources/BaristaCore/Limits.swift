@@ -154,7 +154,8 @@ public enum ClaudeLimits {
 
     static func current(now: Date) -> PlanLimits {
         let candidates = [ClaudeAccount.current(now: now), fromStatusLine(now: now), fromApp(now: now)].compactMap { $0 }
-            .filter { !$0.windows.isEmpty }
+            // Signing in deletes the older ones; this covers a file that couldn't be deleted. Saved times are whole seconds.
+            .filter { !$0.windows.isEmpty && ($0.observedAt ?? .distantPast).timeIntervalSince1970 >= ClaudeAccount.signedInAt.timeIntervalSince1970.rounded(.down) }
         // A newer reply with no plan limits, or only extra usage, doesn't hide an older one that has them.
         let plans = candidates.filter { $0.windows.contains(where: \.isPlanWindow) }
         guard var newest = (plans.isEmpty ? candidates : plans).max(by: { ($0.observedAt ?? .distantPast) < ($1.observedAt ?? .distantPast) }) else {
@@ -203,7 +204,7 @@ public enum ClaudeLimits {
             return (t, u)
         }.max { $0.0 < $1.0 }
         // The app writes this file rarely; an old snapshot is likely from a past window, so it's ignored.
-        // One from before you last signed in may be another account's; signing in deletes the other sources.
+        // One from before you last signed in may be another account's, even in the same second.
         guard let (t, usage) = latest, now.timeIntervalSince1970 - t / 1000 <= 3600,
               t / 1000 > ClaudeAccount.signedInAt.timeIntervalSince1970 else { return nil }
         let windows = [("five_hour", "fh", 300), ("seven_day", "sd", 10080)].compactMap { id, key, minutes -> LimitWindow? in
@@ -384,10 +385,18 @@ public enum ClaudeAccount {
     /// The app and `barista limits refresh` take turns, so a sign-in never lands in the middle of a save.
     private static func withFileLock<T>(_ body: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: UsageLocations.dataDirectory, withIntermediateDirectories: true)
-        let fd = open(signInFile.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        let fd = open(signInFile.path + ".lock", O_CREAT | O_RDONLY | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw CoffeeError.message("Cannot lock the saved limits.") }
-        defer { flock(fd, LOCK_UN); close(fd) }
-        flock(fd, LOCK_EX)
+        defer { close(fd) }
+        // Held only for a small write, so a longer wait means something is stuck. Signing in waits on the main thread.
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR, ContinuousClock.now < deadline else {
+                throw CoffeeError.message("Cannot lock the saved limits.")
+            }
+            usleep(5_000)
+        }
+        defer { flock(fd, LOCK_UN) }
         return try body()
     }
 
@@ -404,11 +413,13 @@ public enum ClaudeAccount {
     /// limits, and drop the reply to any request still under way.
     public static func loginChanged() {
         cache.change()
-        try? withFileLock {
+        func forget() {
             try? Data("\(Date().timeIntervalSince1970) \(UUID().uuidString)".utf8).write(to: signInFile, options: .atomic)
             try? FileManager.default.removeItem(at: resultFile)
             ClaudeLimits.forgetStatusLine()
         }
+        // Without the lock, a save under way could still land, but the old account's limits must go either way.
+        do { try withFileLock(forget) } catch { forget() }
     }
     /// When you last signed in through Barista, and a random ID that marks that sign-in.
     private static var signInFile: URL { UsageLocations.dataDirectory.appendingPathComponent("claude-sign-in") }
