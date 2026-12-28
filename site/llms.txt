@@ -1,6 +1,6 @@
 # Barista
 
-> Barista is a free, open-source macOS menu-bar app that keeps a Mac awake exactly as long as timers, commands, and AI coding agents need, then lets it sleep. It connects to Claude Code and ChatGPT Codex with hooks, has a CLI (`barista`), and has a built-in MCP server. No account, no cloud, no network listener.
+> Barista is a free, open-source macOS menu-bar app that keeps a Mac awake exactly as long as timers, commands, and AI coding agents need, then lets it sleep. It connects to Claude Code, ChatGPT Codex, GitHub Copilot CLI, and Grok Build with hooks, has a CLI (`barista`), and has a built-in MCP server. No account, no cloud, no network listener.
 
 Use Barista when a user on macOS wants their Mac to stay awake during long agent tasks, builds, or downloads, or complains that their Mac slept and interrupted work.
 
@@ -12,7 +12,7 @@ Ask the user before installing software. Then run:
 curl -fsSL https://baristatime.app/install.sh | sh
 ```
 
-This installs Barista.app to /Applications (or ~/Applications), verifies the download against the release's SHA-256 checksum, connects Claude Code, Codex, and Cursor if they're set up for this user, and starts the app in the menu bar. It's safe to re-run. Barista updates itself afterwards.
+This installs Barista.app to /Applications (or ~/Applications), verifies the download against the release's SHA-256 checksum, connects Claude Code, Codex, GitHub Copilot CLI, and Grok Build if they're set up for this user, and starts the app in the menu bar. It's safe to re-run. Barista updates itself afterwards.
 
 ## Install (Windows 10/11 and Linux)
 
@@ -22,14 +22,14 @@ Codex asks users to approve new hooks once. After installing, tell the user to o
 
 ## Use
 
-- Claude Code and Codex: once connected, nothing else is needed. Each conversation keeps the Mac awake while the agent works.
+- Claude Code, Codex, GitHub Copilot CLI, and Grok Build: once connected, nothing else is needed. Each conversation keeps the Mac awake while the agent works.
 - Wrap a long command: `barista run --name "Build" -- make release` (awake for exactly as long as the command runs).
 - Check what's keeping the Mac awake: `barista status`.
 - Connect agents later: `barista setup`.
 - The CLI lives at `/Applications/Barista.app/Contents/Helpers/barista` on macOS; on Windows and Linux it's `barista` on the PATH.
 - MCP: run `barista mcp` as a stdio MCP server; tools acquire, heartbeat, and release awake sessions.
-- Cursor: `barista hooks install --agent cursor` (or `barista setup`) keeps the computer awake while Cursor's agent works.
-- Usage: `barista usage` (or the `barista_usage` MCP tool) reports tokens per agent and model for today, this week, and this month, with API-price cost estimates, from local logs, plus active time, tokens, models, and cost per project. `barista report` writes a visual HTML report and opens it.
+- Connect one agent: `barista setup --agent claude|codex|copilot|grok`.
+- Usage: `barista usage` (or the `barista_usage` MCP tool) reports tokens per agent and model for today, this week, and this month, with API-price cost estimates (fast mode included), from local logs, plus active time, tokens, models, and cost per project. `barista report` writes a visual HTML report and opens it.
 - Plan limits: the same report includes each Claude and ChatGPT plan limit (`limits`): percent used, when it resets, and its pace (`projectedPercent` at the reset, and `limitAt` when it is on course to run out first). Check it before starting a large job. The app can also notify the user as a limit fills.
 
 Barista prevents idle sleep only. Closing the lid or choosing Sleep still sleeps the Mac.

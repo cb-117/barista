@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/cb-117/barista/security/advisories/new
+    about: Send a private report to the maintainers.
+  - name: Setup and troubleshooting
+    url: https://github.com/cb-117/barista/blob/main/docs/AGENTS.md
+    about: Check hook registration, session ownership and MCP permissions.

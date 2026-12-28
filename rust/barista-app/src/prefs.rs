@@ -6,6 +6,20 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Prefs {
+    pub privacy_mode: bool,
+    pub focus_mode: bool,
+    pub quiet_nights: bool,
+    /// Routine notifications are muted until this time (Unix seconds).
+    pub mute_until: f64,
+    /// Include agent tasks in “session ended” notifications.
+    pub notify_agent_ends: bool,
+    /// Remind you five minutes before your own timer ends.
+    pub timer_warnings: bool,
+    /// Notify about usage spikes and many agents running at once.
+    pub workload_alerts: bool,
+    /// The day of the last usage-spike notification, so each day is sent once.
+    pub last_spike_day: Option<String>,
+    pub compact_panel: bool,
     pub schedule: crate::automations::Schedule,
     pub keep_display_awake: bool,
     pub battery_threshold: i32,
@@ -43,6 +57,15 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            privacy_mode: false,
+            focus_mode: false,
+            quiet_nights: false,
+            mute_until: 0.0,
+            notify_agent_ends: true,
+            timer_warnings: false,
+            workload_alerts: false,
+            last_spike_day: None,
+            compact_panel: false,
             schedule: Default::default(),
             keep_display_awake: true,
             battery_threshold: 20,

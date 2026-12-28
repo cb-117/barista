@@ -14,7 +14,7 @@
 ;   startup        HKCU Run value "Barista" = "<app>\barista-app.exe" --background (exactly what the
 ;                  app's own Launch at login setting writes, so the two stay in agreement)
 ;   addtopath      adds the install folder to PATH (user PATH, or system PATH for all-users installs)
-;   connectagents  runs `barista setup --no-launch` to connect Claude Code, Codex, and Cursor
+;   connectagents  runs `barista setup --no-launch` to connect Claude Code, Codex, Copilot CLI, and Grok Build
 ;   desktopicon    a desktop shortcut
 ; startup and connectagents are per-user choices: they're offered only on a fresh per-user install.
 ; Upgrades keep whatever the user chose since (Launch at login, connected agents), and an all-users
@@ -87,7 +87,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "startup"; Description: "Start Barista when I sign in"; Check: OffersUserChoices
 Name: "addtopath"; Description: "Add Barista to PATH (for the barista command)"; Check: not PortableUpdate
-Name: "connectagents"; Description: "Connect Claude Code, Codex, and Cursor"; Check: OffersUserChoices
+Name: "connectagents"; Description: "Connect Claude Code, Codex, Copilot CLI, and Grok Build"; Check: OffersUserChoices
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked; Check: not PortableUpdate
 
 [InstallDelete]
@@ -113,7 +113,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; Connects the agents' hooks and Claude Code's status line without starting Barista (the next entry
 ; does that), so it exits non-zero after connecting; Setup ignores the exit code.
-Filename: "{app}\barista.exe"; Parameters: "setup --no-launch"; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: connectagents; StatusMsg: "Connecting Claude Code, Codex, and Cursor..."
+Filename: "{app}\barista.exe"; Parameters: "setup --no-launch"; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: connectagents; StatusMsg: "Connecting Claude Code, Codex, Copilot CLI, and Grok Build..."
 ; Runs after silent installs too (no skipifsilent), so the one-line installer ends with Barista running.
 Filename: "{app}\barista-app.exe"; Parameters: "{code:LaunchParameters}"; Description: "Start Barista now"; Flags: nowait postinstall runasoriginaluser; Check: ShouldLaunch
 

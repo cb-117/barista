@@ -74,7 +74,7 @@ public struct SessionSnapshot: Codable, Sendable {
 }
 
 public enum ControlAction: String, Codable, Sendable {
-    case status, acquire, heartbeat, release, extend, stopAll, history
+    case status, timer, acquire, heartbeat, release, extend, cancel, stopAll, history
 }
 
 public struct ControlRequest: Codable, Sendable {
@@ -91,14 +91,16 @@ public struct ControlRequest: Codable, Sendable {
     public var maxSeconds: Double?
     /// acquire: refuse unless `SessionSnapshot.stopToken` still equals this value.
     public var stopToken: String?
+    /// cancel: the sessions to stop, all or none.
+    public var ids: [String]?
     public init(action: ControlAction, id: String? = nil, title: String? = nil, seconds: Double? = nil,
                 display: Bool? = nil, processID: Int32? = nil, progress: Double? = nil,
                 message: String? = nil, source: SessionSource? = nil, maxSeconds: Double? = nil,
-                stopToken: String? = nil) {
+                stopToken: String? = nil, ids: [String]? = nil) {
         self.action = action; self.id = id; self.title = title; self.seconds = seconds
         self.display = display; self.processID = processID; self.progress = progress
         self.message = message; self.source = source; self.maxSeconds = maxSeconds
-        self.stopToken = stopToken
+        self.stopToken = stopToken; self.ids = ids
     }
 }
 
@@ -116,19 +118,5 @@ public enum CoffeeError: LocalizedError {
     case message(String)
     public var errorDescription: String? {
         switch self { case .message(let message): message }
-    }
-}
-
-public enum CoffeeJSON {
-    public static func encoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return encoder
-    }
-    public static func decoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
     }
 }

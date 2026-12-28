@@ -111,6 +111,7 @@ public struct UsageReport: Sendable, Equatable {
     public let periods: [PeriodUsage]
     /// Claude, ChatGPT (Codex), and Cursor plans, in that order.
     public let limits: [PlanLimits]
+    public internal(set) var index: UsageIndex? = nil
     public static var estimateNote: String { "Costs are estimates at API list prices (checked \(UsagePricing.checkedOn)), not what a subscription charges." }
 }
 
@@ -734,8 +735,13 @@ public enum UsageStore {
                 agents.append(AgentUsage(agent: agent, totals: total, models: modelTotals))
             }
             var usage = PeriodUsage(period: period, start: start, agents: agents)
-            (usage.projects, usage.activeSeconds) = projects(files: cache.files.values, cursor: cursor, turns: turns, prompts: prompts,
+            var timeByAgent: [UsageAgent: Int] = [:]
+            (usage.projects, usage.activeSeconds, timeByAgent) = projects(files: cache.files.values, cursor: cursor, turns: turns, prompts: prompts,
                                                              start: start, now: now, calendar: calendar, roots: &roots)
+            for index in usage.agents.indices where usage.agents[index].agent != .cursor {
+                let agent = usage.agents[index].agent
+                usage.agents[index].totals.activeSeconds = timeByAgent[agent] ?? 0
+            }
             return usage
         }
         // Your ChatGPT account, or Codex's logs: whichever was observed last (the account on a tie).
@@ -745,7 +751,49 @@ public enum UsageStore {
         let limits = [ClaudeLimits.current(now: now),
                       codex ?? .unavailable(.codex, name: "ChatGPT plan"),
                       .unavailable(.cursor, name: "Cursor")]
-        return UsageReport(generatedAt: now, periods: result, limits: limits)
+        var report = UsageReport(generatedAt: now, periods: result, limits: limits)
+        if periods.contains(.all) {
+            var index = UsageIndex()
+            for file in cache.files.values {
+                guard let agent = UsageAgent(rawValue: file.agent) else { continue }
+                let project = file.folder.flatMap { roots[$0] } ?? ""
+                for span in file.runs where span.count == 2 {
+                    index.runs.append(.init(agent: agent, project: project, start: span[0], end: span[1]))
+                }
+                for (key, counts) in file.buckets where counts.count == 6 {
+                    let parts = key.split(separator: separator, omittingEmptySubsequences: false).map(String.init)
+                    guard parts.count == 3, let seconds = Double(parts[2]) else { continue }
+                    let price = UsagePricing.price(for: parts[0]).map { listCost(withFast(counts, key, file), $0) / 1_000_000 }
+                    index.events.append(.init(agent: agent, project: project, model: parts[0], session: parts[1],
+                        date: Date(timeIntervalSince1970: seconds), tokens: counts.prefix(5).reduce(0, +),
+                        reads: counts[2], input: counts[0], cost: price, output: counts[1], writes: counts[3] + counts[4]))
+                }
+            }
+            var folders = [String: String]()
+            for record in cursor where folders[record.conversation] == nil {
+                if let path = record.project { folders[record.conversation] = roots[path] }
+            }
+            for record in cursor {
+                let second = Int(record.time.timeIntervalSince1970)
+                let project = folders[record.conversation] ?? ""
+                index.runs.append(.init(agent: .cursor, project: project, start: second, end: second))
+                if record.event == "prompt" {
+                    index.events.append(.init(agent: .cursor, project: project, model: turns[record.generation]?.model ?? record.model ?? "unknown",
+                        session: record.conversation, date: record.time, tokens: 0, reads: 0, input: 0, cost: nil))
+                }
+            }
+            for (generation, turn) in turns {
+                let project = folders[turn.conversation] ?? ""
+                if let date = prompts[generation] {
+                    let first = Int(date.timeIntervalSince1970)
+                    index.runs.append(.init(agent: .cursor, project: project, start: first, end: first + turn.active))
+                }
+                index.events.append(.init(agent: .cursor, project: project, model: turn.model, session: turn.conversation,
+                    date: turn.stop, tokens: 0, reads: 0, input: 0, cost: nil, turns: 1))
+            }
+            report.index = index
+        }
+        return report
     }
 
     // MARK: Projects
@@ -820,7 +868,7 @@ public enum UsageStore {
 
     private static func projects(files: Dictionary<String, FileState>.Values, cursor: [CursorRecord],
                                  turns: [String: (conversation: String, model: String, stop: Date, active: Int)], prompts: [String: Date],
-                                 start: Date?, now: Date, calendar: Calendar, roots: inout [String: String]) -> ([ProjectUsage], Int) {
+                                 start: Date?, now: Date, calendar: Calendar, roots: inout [String: String]) -> ([ProjectUsage], Int, [UsageAgent: Int]) {
         let inPeriod = { (date: Date) in (start.map { date >= $0 } ?? true) && date <= now }
         let unknown = "\u{0}"
         func key(_ folder: String?) -> String {
@@ -980,7 +1028,11 @@ public enum UsageStore {
             if a.name != b.name { return a.name < b.name }
             return (a.project ?? "") < (b.project ?? "")
         }
-        return (result, clippedSeconds(joined(everything), from: from, to: to))
+        let times = Dictionary(uniqueKeysWithValues: UsageAgent.allCases.map { agent in
+            let spans = all.values.flatMap { $0.spans[agent] ?? [] }
+            return (agent, clippedSeconds(joined(spans), from: from, to: to))
+        })
+        return (result, clippedSeconds(joined(everything), from: from, to: to), times)
     }
 
     private static func agentUnpriced(_ entry: ProjectAccumulator, agent: UsageAgent) -> Int {
@@ -1292,12 +1344,12 @@ public extension UsageReport {
         default: return String(format: "%.1fB", n / 1e9)
         }
     }
-    public static func formatCost(_ cost: Double?) -> String {
+    static func formatCost(_ cost: Double?) -> String {
         guard let cost else { return "no price" }
         if cost > 0 && cost < 0.01 { return "<$0.01" }
         return String(format: "~$%.2f", cost)
     }
-    public static func formatDuration(_ seconds: Int) -> String {
+    static func formatDuration(_ seconds: Int) -> String {
         seconds >= 3600 ? "\(seconds / 3600)h \(seconds % 3600 / 60)m" : "\(max(0, seconds) / 60)m"
     }
 }
@@ -1325,7 +1377,16 @@ public extension UsageReport {
         guard let all = periods.first(where: { $0.period == .all }) else { return nil }
         let keys = Self.dayKeys(calendar: calendar)
         var totals: [String: Int] = [:]
-        for project in all.projects { for day in project.days { totals[day.date, default: 0] += day.activeSeconds } }
+        if let index {
+            var query = UsageQuery(range: .custom)
+            query.from = calendar.date(byAdding: .day, value: 1 - days, to: now) ?? now
+            query.through = now
+            for (date, day) in index.select(query, now: now, calendar: calendar).days {
+                totals[keys.string(from: date)] = day.seconds
+            }
+        } else {
+            for project in all.projects { for day in project.days { totals[day.date, default: 0] += day.activeSeconds } }
+        }
         let today = calendar.startOfDay(for: now)
         return (0..<days).reversed().compactMap { offset in
             calendar.date(byAdding: .day, value: -offset, to: today).map { ($0, totals[keys.string(from: $0)] ?? 0) }
@@ -1346,6 +1407,12 @@ public extension UsageReport {
             if active > 0 || days.contains(where: { $0.totalTokens > 0 }) { projects += 1 }
             seconds += active
             cost += days.reduce(0) { $0 + $1.estimatedCost }
+        }
+        if let index {
+            var query = UsageQuery(range: .custom)
+            query.from = lastWeek
+            query.through = thisWeek.addingTimeInterval(-1)
+            seconds = index.select(query, now: now, calendar: calendar).total.seconds
         }
         guard seconds >= 60 else { return nil }
         return WeeklySummary(weekStart: lastWeek, activeSeconds: seconds, projects: projects, estimatedCost: cost)

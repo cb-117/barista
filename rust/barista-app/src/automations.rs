@@ -1,5 +1,5 @@
-//! Local wall-clock schedules.
-use barista_core::{session::AwakeSession, EndReason, SessionSource};
+//! Local wall-clock schedules and explicit process holds.
+use barista_core::{session::AwakeSession, CoffeeError, EndReason, Result, SessionSource};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 
@@ -153,6 +153,50 @@ pub fn tick(s: &mut AwakeSession, schedule: &mut Schedule) -> bool {
     }
     schedule.lease_id = current.map(|c| c.id);
     schedule.lease_id != previous || schedule.paused_until != prior_pause
+}
+
+/// The service checks process start time again on refresh to prevent PID reuse.
+pub fn hold_app(s: &mut AwakeSession, pid: i32, minutes: Option<u16>, display: bool) -> Result<String> {
+    if pid <= 0 || minutes.is_some_and(|n| !(1..=1440).contains(&n)) {
+        return Err(CoffeeError::msg("Choose a live process and a duration from 1 to 1440 minutes."));
+    }
+    let duration = minutes.map(|v| f64::from(v) * 60.0);
+    s.acquire(
+        &format!("While process {pid} runs"),
+        SessionSource::Application,
+        duration,
+        display,
+        Some(pid),
+        duration,
+        false,
+    )
+    .map(|lease| lease.id)
+}
+
+pub fn until(s: &mut AwakeSession, minute: u16) -> Result<()> {
+    s.refresh();
+    let invalid = || CoffeeError::msg("Choose a valid local end time within 24 hours.");
+    let today = Local
+        .timestamp_opt(s.clock().floor() as i64, 0)
+        .single()
+        .ok_or_else(invalid)?
+        .date_naive();
+    let end = [today, today.succ_opt().ok_or_else(invalid)?]
+        .into_iter()
+        .filter_map(|d| wall_time(d, minute))
+        .map(|v| v as f64 - s.clock())
+        .find(|n| *n > 0.0 && *n <= 86400.0)
+        .ok_or_else(invalid)?;
+    s.acquire(
+        "My coffee break",
+        SessionSource::Manual,
+        Some(end),
+        s.keep_display_awake(),
+        None,
+        None,
+        true,
+    )
+    .map(|_| ())
 }
 
 pub const PRESETS: [&str; 5] = [
@@ -323,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_all_pauses_the_schedule_even_when_the_history_is_full() {
+    fn remote_stop_pauses_the_schedule_even_when_the_history_is_full() {
         let mut s = session(Arc::new(AtomicI64::new(monday(10).timestamp())));
         let mut schedule = Schedule {
             enabled: true,
@@ -334,7 +378,9 @@ mod tests {
             s.acquire("Build", SessionSource::Agent, Some(120.0), false, None, None, false)
                 .unwrap();
         }
-        s.stop(EndReason::Stopped);
+        let ids: Vec<_> = s.sessions().iter().map(|s| s.id.clone()).collect();
+        let stop = serde_json::from_value(serde_json::json!({"action":"cancel","ids": ids})).unwrap();
+        assert!(s.handle(stop).ok);
         tick(&mut s, &mut schedule);
         assert_eq!(schedule.paused_until, Some(monday(17).timestamp()));
         assert!(!s.is_active());
@@ -353,5 +399,22 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(schedule.active_until(&at), Some(i64::MAX));
+    }
+
+    #[test]
+    fn process_holds_end_at_timeout_and_never_replace_manual_timer() {
+        let clock = Arc::new(AtomicI64::new(monday(10).timestamp()));
+        let mut s = session(clock.clone());
+        until(&mut s, 11 * 60).unwrap();
+        assert_eq!(s.manual_session().unwrap().expires_at, Some(monday(11).timestamp() as f64));
+        assert!(until(&mut s, 1440).is_err());
+        assert!(hold_app(&mut s, 41, None, false).is_err());
+        assert!(hold_app(&mut s, 42, Some(0), true).is_err());
+        hold_app(&mut s, 42, Some(10), true).unwrap();
+        assert_eq!(s.sessions().len(), 2);
+        clock.fetch_add(600, Ordering::Relaxed);
+        s.refresh();
+        assert_eq!(s.sessions().len(), 1);
+        assert!(s.manual_session().is_some());
     }
 }

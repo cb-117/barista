@@ -126,9 +126,11 @@ pub struct SessionSnapshot {
 #[serde(rename_all = "camelCase")]
 pub enum ControlAction {
     Status,
+    Timer,
     Acquire,
     Heartbeat,
     Release,
+    Cancel,
     Extend,
     StopAll,
     History,
@@ -137,6 +139,9 @@ pub enum ControlAction {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ControlRequest {
     pub action: ControlAction,
+    /// Cancel only the selected leases after checking that all of them are still active.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +170,7 @@ impl ControlRequest {
     pub fn new(action: ControlAction) -> Self {
         Self {
             action,
+            ids: Vec::new(),
             id: None,
             title: None,
             seconds: None,

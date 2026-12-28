@@ -9,6 +9,16 @@ import Foundation
 public enum HookAgent: String, CaseIterable, Sendable {
     case claude, codex, cursor, copilot, grok
 
+    /// Retain the old identifier for historical records and explicit hook removal.
+    public static let supported: [HookAgent] = [.claude, .codex, .copilot, .grok]
+    public var isSupported: Bool { Self.supported.contains(self) }
+    /// Cursor can no longer be connected. Its old hooks still work, and can be checked and removed.
+    public func requireSupport() throws {
+        guard isSupported else {
+            throw CoffeeError.message("\(displayName) is no longer supported. Use Grok Build instead: barista setup --agent grok")
+        }
+    }
+
     public var displayName: String {
         switch self {
         case .claude: "Claude Code"
@@ -102,7 +112,7 @@ public enum AgentHooks {
         var command = command.hasPrefix("& ") ? String(command.dropFirst(2)) : command
         if let range = command.range(of: " --event ", options: .backwards),
            command[..<range.lowerBound].hasSuffix(" hook --agent copilot"),
-           HookAgent.copilot.events.contains(String(command[range.upperBound...])) { command = String(command[..<range.lowerBound]) }
+           case let event = command[range.upperBound...], !event.isEmpty, event.allSatisfy({ $0.isLetter }) { command = String(command[..<range.lowerBound]) }
         guard let suffix = HookAgent.allCases.map({ " " + $0.hookArguments }).first(where: command.hasSuffix) else { return false }
         return isBarista(String(command.dropLast(suffix.count)))
     }
@@ -148,6 +158,56 @@ public enum AgentHooks {
                     && ourHooks(in: group).allSatisfy { ($0["statusMessage"] as? String).map { $0 == agent.statusMessage(for: event) } ?? true }
             }
         }
+    }
+
+    /// After the app moved, points Barista's own hooks (and, for Claude, its status line) at the CLI's new
+    /// place. Only the path of a CLI that no longer exists changes: events, matchers, timeouts and anything
+    /// else someone edited stay as they are, and nothing is added.
+    public static func repairMoved(cliPath: String, agent: HookAgent, settings: URL? = nil) throws {
+        let url = settings ?? agent.defaultSettingsURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try edit(url) { root in
+            var root = root
+            var changed = false
+            func moved(_ hook: [String: Any], _ keys: [String], verb: String, ours: (String) -> Bool) -> [String: Any] {
+                var hook = hook
+                for key in keys {
+                    guard let command = hook[key] as? String, ours(command),
+                          let new = relocated(command, verb: verb, to: cliPath) else { continue }
+                    hook[key] = new
+                    changed = true
+                }
+                return hook
+            }
+            if var hooks = root["hooks"] as? [String: Any] {
+                for (event, value) in hooks {
+                    guard let groups = value as? [[String: Any]] else { continue }
+                    hooks[event] = groups.map { group -> [String: Any] in
+                        guard let entries = group["hooks"] as? [[String: Any]] else {
+                            return moved(group, ["command", "bash"], verb: " hook", ours: isOurs)
+                        }
+                        var group = group
+                        group["hooks"] = entries.map { moved($0, ["command"], verb: " hook", ours: isOurs) }
+                        return group
+                    }
+                }
+                root["hooks"] = hooks
+            }
+            if agent == .claude, let line = root["statusLine"] as? [String: Any] {
+                root["statusLine"] = moved(line, ["command"], verb: " statusline", ours: ClaudeStatusLine.isOurs)
+            }
+            return changed ? .write(root) : .keep
+        }
+    }
+
+    /// `command` (one of ours) running `cliPath` instead, or nil if the CLI it runs still exists.
+    private static func relocated(_ command: String, verb: String, to cliPath: String) -> String? {
+        guard let end = command.range(of: verb, options: .backwards)?.lowerBound else { return nil }
+        let prefix = command.hasPrefix("& ") ? "& " : ""
+        var path = String(command[..<end].dropFirst(prefix.count))
+        if path.hasPrefix("'") { path = path.dropFirst().dropLast().replacingOccurrences(of: "'\\''", with: "'") }
+        guard path.hasPrefix("/"), path != cliPath, !FileManager.default.fileExists(atPath: path) else { return nil }
+        return prefix + "'" + cliPath.replacingOccurrences(of: "'", with: "'\\''") + "'" + command[end...]
     }
 
     private static func ourHooks(in group: [String: Any]) -> [[String: Any]] {
@@ -232,6 +292,7 @@ public enum AgentHooks {
             let result = try change(try parse(original, path: url.path))
             if case .keep = result { return }
             guard (try? Data(contentsOf: url)) == original else { continue }
+            if original != nil { try ConfigurationBackup.save(url) }
             switch result {
             case .keep: return
             case .delete: try FileManager.default.removeItem(at: url)

@@ -1,5 +1,7 @@
 # Barista for Windows and Linux
 
+The tray owns timers, weekday scheduling, hook and MCP registration, notification preferences and privacy. Windows opens its panel and dashboard in WebView2. Linux and the Windows browser fallback use a read-only, temporary loopback dashboard. The browser gets no project paths or session IDs. It gets prompt text only when you open **Prompts**, and never in privacy mode. Closing the browser leaves the tray running.
+
 The Rust build of Barista. It mirrors the Swift app's `BaristaCore` and CLI, so the control protocol, JSON, CLI, MCP server, and agent hooks behave identically on every platform. The Mac app stays the Swift one at the repository root.
 
 ```
@@ -55,4 +57,4 @@ python3 ../Tests/portable_smoke.py --bin-dir target/debug                       
 
 **Settings.** `~/.config/barista/` or `%APPDATA%\Barista\` (`settings.json`, `history.json`). Launch at login: `~/.config/autostart/barista.desktop` or the `HKCU\…\Run` registry key.
 
-**Not yet ported.** The panel's custom minutes, end time, and "while an app runs" (use `barista start --pid`), the global shortcut, in-place signed updates (the menu links to the download), an `.exe` icon resource, and background-command tracking after Claude's Stop on Windows.
+**Not yet ported.** The global shortcut, `barista://` links, account nicknames, custom quiet hours, a light or dark setting (both follow the system), heat warnings, automatic updates on Linux, and background-command tracking after Claude's Stop on Windows.

@@ -78,6 +78,7 @@ fn event_loop(app: Shared, server: ControlServer, background: bool, mut wait: im
     }
     let mut shown = model.signature;
     let mut last_agent_refresh = Instant::now();
+    let mut last_reminders = Instant::now();
     loop {
         match wait(&events) {
             // Usage shown in a menu that's opening should be at most a minute old.
@@ -177,7 +178,12 @@ fn event_loop(app: Shared, server: ControlServer, background: bool, mut wait: im
             {
                 let argument = id.split_once(':').map(|(_, argument)| argument).unwrap_or("");
                 // A period (from the panel's Usage view) opens Projects on that period.
-                let view = if argument == "history" { "history" } else { "projects" };
+                let view = match argument {
+                    "history" => "history",
+                    "projects" => "projects",
+                    _ if barista_core::usage::Period::parse(argument).is_some() => "projects",
+                    _ => "dashboard",
+                };
                 let period = barista_core::usage::Period::parse(argument);
                 if let Some(panel) = &panel {
                     panel.hide();
@@ -205,6 +211,10 @@ fn event_loop(app: Shared, server: ControlServer, background: bool, mut wait: im
                 }
             }
             None => {}
+        }
+        if last_reminders.elapsed() > Duration::from_secs(10) {
+            crate::send_reminders(&app);
+            last_reminders = Instant::now();
         }
         if last_agent_refresh.elapsed() > Duration::from_secs(30) {
             lock(&app).refresh_agents();

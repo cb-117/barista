@@ -6,7 +6,7 @@
 <title>Barista: keeps your computer awake while the work brews</title>
 <meta name="description" content="A free, open-source Mac menu-bar app (also on Windows and Linux) that keeps your computer awake exactly as long as your timers, commands, and AI agents need, then lets it sleep.">
 <meta property="og:title" content="Barista: keeps your computer awake while the work brews">
-<meta property="og:description" content="Free and open source. One-click Claude Code and ChatGPT Codex support, a CLI, and an MCP server. No cloud, no tracking.">
+<meta property="og:description" content="Free and open source. One-click Claude Code, ChatGPT Codex, GitHub Copilot CLI, and Grok Build support, a CLI, and an MCP server. No cloud, no tracking.">
 <meta property="og:image" content="https://baristatime.app/assets/og-image.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -129,6 +129,15 @@
   footer { padding: 50px 0 60px; text-align: center; color: var(--muted); }
   footer img { width: 40px; opacity: .85; }
 
+  .news { list-style: none; padding: 0; margin: 30px 0 0; display: grid; gap: 16px; }
+  .news li { background: var(--card); border: 2px solid var(--latte); border-radius: 18px; padding: 20px 24px; }
+  .news h3 { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 6px; font-size: 19px; }
+  .news time { color: var(--muted); font-size: 15px; font-weight: 600; }
+  .news p { margin: 0; color: var(--muted); }
+  :focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
+  .hero > *, .split > *, .perks > *, .shots > * { min-width: 0; }
+  .small, .term pre, details, .perk { overflow-wrap: anywhere; }
+
   @media (max-width: 820px) {
     .hero, .split { grid-template-columns: 1fr; }
     #limits .limits-card { order: 2; }
@@ -141,7 +150,7 @@
     nav .links .short { display: inline; }
     .board { padding: 28px; }
   }
-  @media (prefers-reduced-motion: reduce) { .steam { animation: none; } html { scroll-behavior: auto; } }
+  @media (prefers-reduced-motion: reduce) { .steam { animation: none; } .btn, .btn:hover { transform: none; transition: none; } html { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
@@ -154,6 +163,7 @@
       <a href="#everyday">Features</a>
       <a href="#agents">Agents</a>
       <a href="#limits">Limits</a>
+      <a href="#new">What’s new</a>
       <a href="#faq">FAQ</a>
       <a class="gh" href="https://github.com/cb-117/barista">★ GitHub</a>
       <a class="gh" href="https://buymeacoffee.com/baristatime">☕ <span class="full">Buy me a coffee</span><span class="short">Coffee</span></a>
@@ -250,7 +260,7 @@
       <div class="card">
         <img src="assets/feature-agents.svg" alt="">
         <h3>Made for agents</h3>
-        <p>Connect Claude Code and ChatGPT Codex in one click, or let your agent install and connect Barista itself. Commands and MCP agents check in while they work and are released when they’re done.</p>
+        <p>Connect Claude Code, ChatGPT Codex, GitHub Copilot CLI, and Grok Build in one click, or let your agent install and connect Barista itself. Commands and MCP agents check in while they work and are released when they’re done.</p>
       </div>
       <div class="card">
         <img src="assets/feature-battery.svg" alt="">
@@ -287,12 +297,16 @@
     <div class="perks">
       <div class="perk"><div class="icon">🖥️</div><h3>Display on or off</h3><p>Keep the screen lit, or keep the Mac running and let the display sleep.</p></div>
       <div class="perk"><div class="icon">⏱️</div><h3>Time in the menu bar</h3><p>A countdown sits next to the cup. Turn it off if you’d rather just see the cup.</p></div>
-      <div class="perk"><div class="icon">➕</div><h3>Add 15 minutes</h3><p>Need a little longer? Top up a running timer without starting over.</p></div>
+      <div class="perk"><div class="icon">➕</div><h3>Add more time</h3><p>Need a little longer? Add 15 minutes or an hour to a running timer without starting over.</p></div>
+      <div class="perk"><div class="icon">📅</div><h3>Scheduled hours</h3><p>Stay awake on workdays, overnight, on weekends, or on hours you choose. Mac, Windows, and Linux.</p></div>
       <div class="perk"><div class="icon">📦</div><h3>Until an app quits</h3><p>Stay awake while an export, download, or render app is open, then sleep.</p></div>
       <div class="perk"><div class="icon">⌨️</div><h3>Keyboard shortcut</h3><p><kbd>⌃⌥⌘C</kbd> toggles your last session from anywhere. You can pick another.</p></div>
       <div class="perk"><div class="icon">🚀</div><h3>Launch at login</h3><p>Starts quietly in the menu bar, ready when you are.</p></div>
       <div class="perk"><div class="icon">🔔</div><h3>Done notifications</h3><p>Optionally get a heads-up when a session ends and the Mac can sleep.</p></div>
-      <div class="perk"><div class="icon">🧾</div><h3>Recent history</h3><p>See your last sessions in Settings, including how each one ended.</p></div>
+      <div class="perk"><div class="icon">🧾</div><h3>Recent history</h3><p>See your last sessions, including how each one ended.</p></div>
+      <div class="perk"><div class="icon">🔄</div><h3>Automatic updates</h3><p>Mac and Windows copies install verified releases a day after they come out. Your sessions keep going.</p></div>
+      <div class="perk"><div class="icon">📊</div><h3>Usage reports</h3><p>Time, tokens, and estimated cost per project, with a daily chart. Built on your computer from your agents’ logs.</p></div>
+      <div class="perk"><div class="icon">🪟</div><h3>Mac, Windows, Linux</h3><p>The same timers, command line, and agent support on all three.</p></div>
     </div>
   </div>
 </section>
@@ -300,12 +314,13 @@
 <section id="agents">
   <div class="wrap split">
     <div>
-      <div class="kicker">For Claude Code, ChatGPT Codex &amp; friends</div>
+      <div class="kicker">For Claude Code, Codex, Copilot CLI &amp; Grok Build</div>
       <h2>Your agent orders. Barista pours.</h2>
-      <p class="sub">Leaving Claude Code or Codex on a long refactor? Click <b>Connect</b> in Settings, or have your agent run the one-line installer. A prompt opens an order, tool calls keep it going, and it closes when the agent finishes (for Claude, once any background commands it left running are done too). Then your Mac can sleep.</p>
+      <p class="sub">Leaving an agent on a long refactor? Click <b>Connect</b> in Settings, or have your agent run the one-line installer. A prompt opens an order, tool calls keep it going, and it closes when the agent finishes (for Claude, once any background commands it left running are done too). Then your Mac can sleep.</p>
       <ul class="ticks">
         <li>One-click Claude Code hooks, with a backup of your settings</li>
         <li>One-click ChatGPT Codex hooks (approve them once with <code>/hooks</code>)</li>
+        <li>One-click GitHub Copilot CLI and Grok Build hooks</li>
         <li>Agents can install and connect it themselves: the installer runs <code>barista setup</code>, and <a href="llms.txt">llms.txt</a> tells them how</li>
         <li><code>barista run -- make test</code> stays awake for exactly that command</li>
         <li>Built-in MCP server for any agent that speaks MCP</li>
@@ -360,10 +375,26 @@ Awake · 3 session(s) · display allowed to sleep
         <li><b>Pace on session and weekly limits.</b> A mark on the bar shows where even use would be by now, next to “On pace for 80%” or “Runs out at 1:38 PM”</li>
         <li><b>Limit alerts</b> when a limit is running out early, at 80% and 95%, when it’s used up, and when it starts again</li>
         <li>Fresh every few minutes, read from your own accounts with the sign-ins Claude Code and Codex already saved. Barista only reads them, and you can switch this off</li>
-        <li>Tokens, estimated cost, and active time per agent, model, and project, from the logs on your computer</li>
+        <li>Tokens, estimated cost, and active time per agent, model, and project, from the logs on your computer. Prices cover the newest Claude and GPT models, including fast mode</li>
         <li>Agents can check too: <code>barista usage</code> and the <code>barista_usage</code> MCP tool report the same limits and pace</li>
       </ul>
     </div>
+  </div>
+</section>
+
+<section id="new">
+  <div class="wrap">
+    <div class="kicker">What’s new</div>
+    <h2>Fresh from the roaster.</h2>
+    <p class="sub">The latest release is <a href="https://github.com/cb-117/barista/releases/latest">Barista 0.2.0</a>.</p>
+    <ul class="news">
+      <li><h3>0.2.0 · A new dashboard <time datetime="2026-12-28">Dec 28, 2026</time></h3><p>Sessions, usage, limits, and prompt history now share one dashboard on Mac, Windows, and Linux. Agents get more MCP tools, and Grok Build replaces Cursor. Barista only saves new prompts for the agents you turn on.</p></li>
+      <li><h3>0.1.6 · Up-to-date prices <time datetime="2026-12-27">Dec 27, 2026</time></h3><p>Cost estimates cover Claude Opus 5.6, Sonnet 5.6, Mythos 5.2, and GPT-6.3 Astra. Fast mode requests and OpenAI cache writes are now priced at their own rates.</p></li>
+      <li><h3>0.1.5 · Faster reports <time datetime="2026-12-27">Dec 27, 2026</time></h3><p>Usage &amp; Limits opens faster on a Mac, and the daily chart draws faster when you have many projects or a long history.</p></li>
+      <li><h3>0.1.4 · A fix for Claude Code <time datetime="2026-12-13">Dec 13, 2026</time></h3><p>Claude Code started from inside a Grok session keeps your computer awake again.</p></li>
+      <li><h3>0.1.3 · Schedules and more agents <time datetime="2026-12-13">Dec 13, 2026</time></h3><p>Schedule awake hours, connect GitHub Copilot CLI and Grok Build, and see sessions, usage, and settings in one place.</p></li>
+    </ul>
+    <p class="small"><a href="https://github.com/cb-117/barista/blob/main/CHANGELOG.md">Every change in every version</a></p>
   </div>
 </section>
 
@@ -373,11 +404,11 @@ Awake · 3 session(s) · display allowed to sleep
     <h2>Questions at the counter</h2>
     <details><summary>Is it really free?</summary><p>Yes. It’s MIT-licensed and open source, with no in-app purchases, accounts, or ads. The only thing the app reports is an anonymous once-a-day count of running copies, which you can turn off.</p></details>
     <details><summary>Does it keep my Mac awake with the lid closed?</summary><p>No. Barista prevents <em>idle</em> sleep. Closing the lid, choosing Sleep, or a dead battery still put the Mac to sleep. For lid-closed work, connect power and an external display.</p></details>
-    <details><summary>How is this different from <code>caffeinate</code> or Amphetamine?</summary><p>Those have one switch for the whole Mac. Barista tracks who needs the Mac awake and for how long, and ends each one on its own when that job finishes or stops checking in. It also connects to Claude Code and ChatGPT Codex in one click.</p></details>
+    <details><summary>How is this different from <code>caffeinate</code> or Amphetamine?</summary><p>Those have one switch for the whole Mac. Barista tracks who needs the Mac awake and for how long, and ends each one on its own when that job finishes or stops checking in. It also connects to Claude Code, ChatGPT Codex, GitHub Copilot CLI, and Grok Build in one click.</p></details>
     <details><summary>Does anything leave my Mac?</summary><p>No personal data, ever. Agents talk to the app over a private local socket that only your user account can reach. It opens no network port, and history stays on your Mac (the last 20 sessions). The app makes a few network requests, and you can turn each off in Settings: a once-a-day check with GitHub for a newer version, with a download of public model prices for cost estimates; asking Anthropic and ChatGPT for your own plan limits, using the sign-ins Claude Code and Codex already saved (read-only); and a once-a-day anonymous ping that counts how many copies of Barista are in use. The ping carries the app’s version, your operating system, and whether it’s the first one today, this week, this month, or ever. It has no ID and nothing about you or your usage. <a href="https://github.com/cb-117/barista/blob/main/docs/ACTIVE-USERS.md">Exactly what is sent</a>. (This website counts visits with PostHog.)</p></details>
-    <details><summary>Can my AI agent set it up for me?</summary><p>Yes. Ask Claude Code or Codex to install Barista. It reads <a href="llms.txt">llms.txt</a>, asks you first, then runs the one-line installer, which installs Barista and connects Claude Code and Codex. Codex then asks you to approve the new hooks once: type <code>/hooks</code> in Codex and trust Barista’s. Already installed? Run <code>barista setup</code> to connect agents you’ve added since.</p></details>
+    <details><summary>Can my AI agent set it up for me?</summary><p>Yes. Ask Claude Code or Codex to install Barista. It reads <a href="llms.txt">llms.txt</a>, asks you first, then runs the one-line installer, which installs Barista and connects the supported agents it finds: Claude Code, Codex, GitHub Copilot CLI, and Grok Build. Codex then asks you to approve the new hooks once: type <code>/hooks</code> in Codex and trust Barista’s. Already installed? Run <code>barista setup</code> to connect agents you’ve added since.</p></details>
     <details><summary>How do I get updates?</summary><p>Starting with 0.1.2, Mac and Windows copies with update checks enabled automatically install verified releases once they are 24 hours old. Your awake sessions continue after relaunch. A Windows all-users install may ask for administrator approval. To update sooner or turn automatic updates off, open Settings → Updates. Older copies need one manual upgrade.</p></details>
-    <details><summary>Is there a Windows or Linux version?</summary><p>Yes. Barista runs on Windows 10 and 11 and on Linux (x86_64 and arm64) as a coffee cup in the notification area or system tray, with quick timers, your tasks, battery protection, and the same <code>barista</code> CLI, MCP server, and one-click Claude Code and Codex hooks. On Windows, <a href="https://github.com/cb-117/barista/releases/latest/download/Barista-Setup.exe">download Barista Setup</a> and run it, or run <code>irm https://baristatime.app/install.ps1 | iex</code> in PowerShell (no administrator rights needed). On Linux, run <code>curl -fsSL https://baristatime.app/install.sh | sh</code>. Linux needs a desktop whose tray supports StatusNotifierItem (KDE, Ubuntu, Xfce, and most others); stock GNOME needs the AppIndicator extension. Without a desktop it runs in the background, and the CLI and hooks still work.</p></details>
+    <details><summary>Is there a Windows or Linux version?</summary><p>Yes. Barista runs on Windows 10 and 11 and on Linux (x86_64 and arm64) as a coffee cup in the notification area or system tray, with quick timers, your tasks, battery protection, and the same <code>barista</code> CLI, MCP server, and one-click agent hooks. On Windows, <a href="https://github.com/cb-117/barista/releases/latest/download/Barista-Setup.exe">download Barista Setup</a> and run it, or run <code>irm https://baristatime.app/install.ps1 | iex</code> in PowerShell (no administrator rights needed). On Linux, run <code>curl -fsSL https://baristatime.app/install.sh | sh</code>. Linux needs a desktop whose tray supports StatusNotifierItem (KDE, Ubuntu, Xfce, and most others); stock GNOME needs the AppIndicator extension. Without a desktop it runs in the background, and the CLI and hooks still work.</p></details>
     <details><summary>Barista 0.0.6 closes right after opening?</summary><p>That version had a launch bug, fixed in 0.0.7. Because it can’t open, it can’t update itself: <a href="https://github.com/cb-117/barista/releases/latest/download/Barista.dmg">download Barista again</a> and replace the copy in Applications (or delete it and run the Terminal command above).</p></details>
     <details><summary>macOS says it can’t verify Barista?</summary><p>Barista is signed and notarized by Apple from version 0.0.15, so a fresh download opens normally. If you see this with an older download, <a href="https://github.com/cb-117/barista/releases/latest/download/Barista.dmg">download Barista again</a>. Already running an older version? Click <b>Update</b> in its panel.</p></details>
   </div>

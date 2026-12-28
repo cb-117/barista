@@ -178,6 +178,8 @@ func watchedAppActivity() throws {
     check(tracker.lastBusy == start.addingTimeInterval(30), "Remembers the last busy moment")
     check(!tracker.record([:], at: start.addingTimeInterval(70)), "An app that isn't running is never busy")
     check(!tracker.record([1: 0.0], at: start.addingTimeInterval(80)), "A relaunch starts over")
+    var carried = ActivityTracker(lastBusy: start)
+    check(!carried.record([1: 5.0], at: start.addingTimeInterval(10)) && carried.lastBusy == start, "After an update, one sample isn't a quiet spell")
 
     // Real sampling: this process's own tree is found by its executable, and busy work shows up.
     let table = ProcessTable.snapshot()

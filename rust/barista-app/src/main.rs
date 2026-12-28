@@ -6,9 +6,14 @@
 // and have no tray, so the menu goes unused there.
 mod automations;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+mod browser;
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+mod desktop;
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod menu;
 mod platform;
 mod prefs;
+mod reminders;
 #[cfg(any(windows, target_os = "linux"))]
 mod tray;
 // Windows: the panel that opens when you left-click the cup (WebView2).
@@ -30,7 +35,7 @@ use barista_core::*;
 use prefs::Prefs;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -75,6 +80,8 @@ pub struct App {
     pub activity_stopped: HashSet<&'static str>,
     /// When each app's current burst of activity began; the 8-hour cap covers the whole burst.
     pub activity_burst: HashMap<&'static str, f64>,
+    /// Which reminders were sent for what's happening now.
+    pub reminders: reminders::Reminders,
 }
 
 pub type Shared = Arc<Mutex<App>>;
@@ -104,8 +111,10 @@ impl App {
 
     pub fn refresh_agents(&mut self) {
         let cli = cli_path().to_string_lossy().into_owned();
+        // Cursor is listed only while an older connection remains, so it can be removed.
         self.agents = HookAgent::ALL
             .into_iter()
+            .filter(|agent| HookAgent::SUPPORTED.contains(agent) || !hooks::installed_commands(*agent, None).is_empty())
             .map(|agent| {
                 let status = if !hooks::installed_commands(agent, None).is_empty() {
                     if hooks::is_fully_installed(&cli, agent, None) {
@@ -127,10 +136,13 @@ impl App {
         let cli = cli_path().to_string_lossy().into_owned();
         let result = if connected {
             // Claude Code shares its plan limits only with its status line, so it comes along.
-            hooks::install(&cli, agent, None).and_then(|()| match agent {
-                HookAgent::Claude => hooks::statusline_install(&cli, None),
-                _ => Ok(()),
-            })
+            agent
+                .require_support()
+                .and_then(|()| hooks::install(&cli, agent, None))
+                .and_then(|()| match agent {
+                    HookAgent::Claude => hooks::statusline_install(&cli, None),
+                    _ => Ok(()),
+                })
         } else {
             hooks::uninstall(agent, None).and_then(|()| match agent {
                 HookAgent::Claude => hooks::statusline_uninstall(None),
@@ -145,8 +157,7 @@ impl App {
                 match agent {
                     HookAgent::Claude => "Claude Code connected. New prompts keep your computer awake until Claude finishes, and its status line shows your plan limits.".into(),
                     HookAgent::Codex => "Codex connected. One more step: Codex runs new hooks only after you trust them. In Codex, type /hooks and trust Barista’s hooks.".into(),
-                    HookAgent::Cursor => "Cursor connected. Prompts in Cursor’s agent keep your computer awake until it finishes, and its turns appear in Usage.".into(),
-                    HookAgent::Copilot | HookAgent::Grok => format!("{} connected. Your computer stays awake during CLI tasks.", agent.display_name()),
+                    HookAgent::Copilot | HookAgent::Grok | HookAgent::Cursor => format!("{} connected. Start a fresh session.", agent.display_name()),
                 }
             }
             Ok(()) => format!("{} disconnected.", agent.display_name()),
@@ -373,11 +384,13 @@ pub fn refresh_usage(app: &Shared, max_age: Duration) {
     };
     let app = app.clone();
     std::thread::spawn(move || {
-        use barista_core::usage::{refresh_prices, report, Period};
+        use barista_core::usage::{build, collect, desktop_index, refresh_prices, Period};
         if download_prices {
             refresh_prices();
         }
-        let value = report(&[Period::Today, Period::Week, Period::Month, Period::All]);
+        let snapshot = collect();
+        let mut value = build(&snapshot, &[Period::Today, Period::Week, Period::Month, Period::All]);
+        let index = desktop_index(&snapshot, &value, false);
         let today = chrono::Local::now().date_naive();
         let week = barista_core::usage::daily_active_seconds(&value, 7, today).map(|days| {
             serde_json::Value::Array(
@@ -401,6 +414,8 @@ pub fn refresh_usage(app: &Shared, max_age: Duration) {
         state.usage_week = week;
         send_weekly_summary_if_due(&mut state, &value, chrono::Local::now().naive_local());
         send_limit_alerts_if_due(&mut state, &value, now());
+        send_spike_alert_if_due(&mut state, &value, &today.format("%Y-%m-%d").to_string());
+        value["desktopIndex"] = index;
         state.usage = Some(value);
         state.usage_updated = Some(std::time::Instant::now());
         state.usage_loading = false;
@@ -411,7 +426,7 @@ pub fn refresh_usage(app: &Shared, max_age: Duration) {
 /// notifications are on (docs/USAGE.md, "Weekly summary").
 fn send_weekly_summary_if_due(state: &mut App, report: &serde_json::Value, now: chrono::NaiveDateTime) {
     use chrono::{Datelike, Timelike, Weekday};
-    if state.ephemeral || !state.prefs.notifications_enabled || !state.prefs.weekly_summary {
+    if state.ephemeral || quiet(&state.prefs) || !state.prefs.notifications_enabled || !state.prefs.weekly_summary {
         return;
     }
     let due = match now.weekday() {
@@ -431,7 +446,66 @@ fn send_weekly_summary_if_due(state: &mut App, report: &serde_json::Value, now: 
     }
     state.prefs.weekly_summary_sent = Some(week);
     state.save();
-    platform::notify_with_action("Your week in Barista", &summary.text(), "Open history", "usage-report:history");
+    let body = if state.prefs.privacy_mode {
+        "Your weekly summary is ready.".into()
+    } else {
+        summary.text()
+    };
+    platform::notify_with_action("Your week in Barista", &body, "Open history", "usage-report:history");
+}
+
+/// A timer about to end, and many agents running at once (docs/USAGE.md, "Session reminders").
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub fn send_reminders(app: &Shared) {
+    let mut guard = lock(app);
+    let state = &mut *guard;
+    let prefs = &state.prefs;
+    if state.ephemeral || quiet(prefs) || !prefs.notifications_enabled {
+        return;
+    }
+    let now = now();
+    if prefs.timer_warnings {
+        if let Some(timer) = state.session.manual_session() {
+            if state.reminders.timer_due(timer.started_at, timer.expires_at, now) {
+                platform::notify_with_button(
+                    "Your timer ends soon",
+                    "Fewer than five minutes remain. Other tasks keep their own awake sessions.",
+                    "Add 15 minutes",
+                    &format!("extend-timer:{}", timer.id),
+                );
+            }
+        }
+    }
+    if prefs.workload_alerts {
+        let agents = state.session.sessions().iter().filter(|s| s.source == SessionSource::Agent).count();
+        if state.reminders.busy_due(agents, now) {
+            platform::notify_with_action(
+                &format!("{agents} agents are active"),
+                "Check available capacity before starting more work.",
+                "Open dashboard",
+                "usage-report",
+            );
+        }
+    }
+}
+
+fn send_spike_alert_if_due(state: &mut App, report: &serde_json::Value, today: &str) {
+    let prefs = &state.prefs;
+    if state.ephemeral || quiet(prefs) || !prefs.notifications_enabled || !prefs.workload_alerts {
+        return;
+    }
+    if prefs.last_spike_day.as_deref() == Some(today) {
+        return;
+    }
+    let Some(times) = reminders::spike(report, today) else { return };
+    state.prefs.last_spike_day = Some(today.to_string());
+    state.save();
+    platform::notify_with_action(
+        "Higher token usage today",
+        &format!("Today’s volume is {times}× your median active day."),
+        "Open dashboard",
+        "usage-report",
+    );
 }
 
 /// Shows one limit alert. On Windows its button opens the panel's usage view. On Linux the limits
@@ -448,7 +522,7 @@ fn show_limit_alert(alert: &barista_core::limit_alerts::Alert) {
 /// Notifies as a plan's limit windows fill, once per level and window, if Limit alerts and
 /// notifications are on (docs/USAGE.md, "Limit alerts").
 fn send_limit_alerts_if_due(state: &mut App, report: &serde_json::Value, now: f64) {
-    if state.ephemeral || !state.prefs.notifications_enabled || !state.prefs.limit_alerts {
+    if state.ephemeral || quiet(&state.prefs) || !state.prefs.notifications_enabled || !state.prefs.limit_alerts {
         return;
     }
     let (alerts, remembered) = barista_core::limit_alerts::evaluate(&report["limits"], &state.prefs.limit_alert_state, now);
@@ -461,18 +535,17 @@ fn send_limit_alerts_if_due(state: &mut App, report: &serde_json::Value, now: f6
     }
 }
 
-/// Writes the visual usage report (`barista report`) and opens it in the browser, off the main thread.
+/// Open the local browser dashboard without persisting a report.
 /// Only a failure shows up, as a notice.
 pub fn open_usage_report(app: &Shared, period: barista_core::usage::Period) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let notice = match barista_core::usage::write_report(period, None, true) {
-            Ok((_, true)) => return,
-            Ok((path, false)) => format!("Couldn’t open a browser. The report is at {}", path.display()),
-            Err(error) => format!("Couldn’t write the usage report: {error}"),
-        };
-        lock(&app).notice = Some(notice);
-    });
+    open_dashboard(app, period, false);
+}
+
+pub fn open_dashboard(app: &Shared, period: barista_core::usage::Period, private: bool) {
+    if browser::open(app, period, private) {
+        return;
+    }
+    lock(app).notice = Some("Could not open the local dashboard.".into());
 }
 
 /// An account Barista can ask for its plan's limits, read-only, with the login its agent saved.
@@ -743,6 +816,7 @@ fn main() {
         activity_leases: HashMap::new(),
         activity_stopped: HashSet::new(),
         activity_burst: HashMap::new(),
+        reminders: Default::default(),
     }));
     if !ephemeral {
         sync_notification_settings(&lock(&app).prefs);
@@ -878,16 +952,43 @@ fn main() {
 }
 
 /// Read by the completion callback, which runs while the app state is locked.
+static PRIVACY: AtomicBool = AtomicBool::new(false);
+static FOCUS: AtomicBool = AtomicBool::new(false);
+static QUIET_NIGHTS: AtomicBool = AtomicBool::new(false);
+static AGENT_ENDS: AtomicBool = AtomicBool::new(true);
+static MUTE_UNTIL: AtomicI64 = AtomicI64::new(0);
+fn night() -> bool {
+    use chrono::Timelike;
+    !(7..22).contains(&chrono::Local::now().hour())
+}
+fn quiet(prefs: &Prefs) -> bool {
+    prefs.focus_mode || muted(prefs) || (prefs.quiet_nights && night())
+}
+pub fn muted(prefs: &Prefs) -> bool {
+    prefs.mute_until > now()
+}
+
 static NOTIFICATIONS: AtomicBool = AtomicBool::new(false);
 static BATTERY_THRESHOLD: AtomicI32 = AtomicI32::new(20);
 
 fn sync_notification_settings(prefs: &Prefs) {
+    PRIVACY.store(prefs.privacy_mode, Ordering::Relaxed);
+    FOCUS.store(prefs.focus_mode, Ordering::Relaxed);
+    QUIET_NIGHTS.store(prefs.quiet_nights, Ordering::Relaxed);
+    AGENT_ENDS.store(prefs.notify_agent_ends, Ordering::Relaxed);
+    MUTE_UNTIL.store(prefs.mute_until as i64, Ordering::Relaxed);
     NOTIFICATIONS.store(prefs.notifications_enabled, Ordering::Relaxed);
     BATTERY_THRESHOLD.store(prefs.battery_threshold, Ordering::Relaxed);
 }
 
 fn completion_notification(completion: &SessionCompletion) {
-    if NOTIFICATIONS.load(Ordering::Relaxed) {
+    if NOTIFICATIONS.load(Ordering::Relaxed)
+        && (completion.reason == EndReason::BatteryLow
+            || !(FOCUS.load(Ordering::Relaxed)
+                || MUTE_UNTIL.load(Ordering::Relaxed) > now() as i64
+                || QUIET_NIGHTS.load(Ordering::Relaxed) && night())
+                && (completion.source != SessionSource::Agent || AGENT_ENDS.load(Ordering::Relaxed)))
+    {
         show_completion(completion, BATTERY_THRESHOLD.load(Ordering::Relaxed));
     }
 }
@@ -907,7 +1008,15 @@ fn show_completion(completion: &SessionCompletion, threshold: i32) {
     } else {
         platform::notify(
             "Coffee break complete",
-            &format!("{} · {}.", completion.title, completion.reason.label()),
+            &format!(
+                "{} · {}.",
+                if PRIVACY.load(Ordering::Relaxed) {
+                    "Session"
+                } else {
+                    &completion.title
+                },
+                completion.reason.label()
+            ),
         );
     }
 }
