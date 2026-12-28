@@ -12,7 +12,8 @@ import sys
 import tempfile
 import time
 
-SECONDS = 12
+LOAD_SECONDS = 60
+SETTLE_SECONDS = 8
 
 
 def write_logs(home):
@@ -37,29 +38,44 @@ def write_logs(home):
 def start(app, home, tab):
     write_logs(home)
     os.makedirs(home + "/data")
+    # Updates off also skips the model price download, so usage loads without the network.
     env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home, BARISTA_DATA_DIR=home + "/data", BARISTA_PING_URL="http://127.0.0.1:9/",
                BARISTA_CLAUDE_CREDENTIALS=home + "/none", BARISTA_CODEX_AUTH=home + "/none",
                CLAUDE_CONFIG_DIR=home + "/.claude", CODEX_HOME=home + "/.codex")
-    return subprocess.Popen([app + "/Contents/MacOS/Barista", "--background", "--usage", tab], env=env,
+    return subprocess.Popen([app + "/Contents/MacOS/Barista", "--background", "--usage", tab, "-checksForUpdates", "<false/>"], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def main():
     app = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build/Barista.app")
+    pages = {"overview": "Limits", "projects": "Projects", "history": "History"}
+    failed = []
     with tempfile.TemporaryDirectory() as folder:
+        folder = os.path.realpath(folder)
         running = {}
-        for tab in ("overview", "projects", "history"):
-            os.makedirs(f"{folder}/{tab}")
-            running[tab] = start(app, os.path.realpath(f"{folder}/{tab}"), tab)
-        time.sleep(SECONDS)
-        failed = [f"{tab} (exit {process.poll()})" for tab, process in running.items() if process.poll() is not None]
-        for process in running.values():
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=10)
+        try:
+            for tab in pages:
+                os.makedirs(f"{folder}/{tab}")
+                running[tab] = start(app, f"{folder}/{tab}", tab)
+            # The pages fill in once the logs are read, which is when the cache is written.
+            loaded = {tab: f"{folder}/{tab}/data/usage-cache.json" for tab in pages}
+            deadline = time.time() + LOAD_SECONDS
+            while time.time() < deadline and any(p.poll() is None and not os.path.exists(loaded[t]) for t, p in running.items()):
+                time.sleep(0.25)
+            time.sleep(SETTLE_SECONDS)
+            for tab, process in running.items():
+                if process.poll() is not None:
+                    failed.append(f"{pages[tab]} quit (exit {process.returncode})")
+                elif not os.path.exists(loaded[tab]):
+                    failed.append(f"{pages[tab]} never loaded usage")
+        finally:
+            for process in running.values():
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
     if failed:
-        sys.exit("FAIL packaged app quit on: " + ", ".join(failed))
-    print("PASS packaged app stays open on Usage, Projects and History")
+        sys.exit("FAIL packaged app: " + ", ".join(failed))
+    print("PASS packaged app loads usage and stays open on " + ", ".join(pages.values()))
 
 
 if __name__ == "__main__":
